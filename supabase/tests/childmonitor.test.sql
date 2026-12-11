@@ -1,5 +1,5 @@
 begin;
-select plan(115);
+select plan(139);
 
 -- Parents: A (home A), B (home B), C/D/E (invites). Act as one with: set local role authenticated + request.jwt.claims.
 \set UA '{"sub":"a0000000-0000-0000-0000-00000000000a","email":"a@x.test","app_metadata":{"provider":"google"}}'
@@ -322,6 +322,67 @@ select is((select count(*)::int from childmonitor.children where home_id = curre
         + (select count(*)::int from childmonitor.categories where home_id = current_setting('t.hb')::uuid)
         + (select count(*)::int from childmonitor.diagnostics where home_id = current_setting('t.hb')::uuid), 0, 'deleting a home deletes everything in it');
 select is((select count(*)::int from childmonitor.children where home_id = current_setting('t.ha')::uuid), 10, 'other homes are untouched');
+
+-- ===== Activity log =====
+-- Everything above ran in this transaction, so its activity is already logged.
+set local role authenticated;
+select set_config('request.jwt.claims', :'UA', true);
+select ok((select array_agg(distinct kind) from childmonitor.activity)
+          @> array['home_created', 'child_added', 'laptop_added', 'laptop_connected', 'laptop_reset', 'invite_made',
+                   'invite_revoked', 'parent_joined', 'parent_removed', 'diagnostics_sent', 'limit_extended'],
+          'the home log has account and laptop events');
+select is((select actor_name || ' ' || subject from childmonitor.activity where kind = 'child_added' and subject = 'Noa'), 'Ann Noa', 'entries name who did it and to what');
+select is((select count(*)::int from childmonitor.activity where kind = 'laptop_connected' and actor is null and subject = 'Noa laptop'), 1, 'laptop events have no actor');
+select is((select count(*)::int from childmonitor.activity where kind = 'parent_joined' and subject = 'c@x.test'), 1, 'a joining parent is logged by email when they have no name');
+select is((select count(*)::int from childmonitor.activity where home_id is distinct from current_setting('t.ha')::uuid), 0, 'a home reads only its own log');
+select is((select count(*)::int from childmonitor.activity where kind = 'category_added'), 0, 'setting up default categories is not logged');
+select throws_ok($$ insert into childmonitor.activity(home_id, kind) values (childmonitor.my_home(), 'x') $$, '42501', null, 'parents cannot write the log');
+select throws_ok($$ delete from childmonitor.activity $$, '42501', null, 'parents cannot delete the log');
+select throws_ok($$ update childmonitor.activity set kind = 'x' $$, '42501', null, 'parents cannot edit the log');
+delete from childmonitor.time_limits where id = (select id from childmonitor.time_limits where id::text not like '50000000%' limit 1); -- under the cap
+select set_config('t.act0', (select max(id)::text from childmonitor.activity), true);
+update childmonitor.children set name = 'Noa B' where id = '00000000-0000-0000-0000-000000000001';
+update childmonitor.children set offline = '{"enabled":false}' where id = '00000000-0000-0000-0000-000000000001';
+insert into childmonitor.categories(name, color, position) values ('Chess', '#123456', 50);
+update childmonitor.categories set name = 'Board games' where name = 'Chess';
+insert into childmonitor.site_categories(kind, pattern, category) values ('site', 'zzchess.example', 'Board games');
+insert into childmonitor.time_limits(id, child_id, app, minutes) values ('50000000-0000-0000-0000-0000000000a1', '00000000-0000-0000-0000-000000000001', 'chess.exe', 30);
+update childmonitor.time_limits set minutes = 45 where id = '50000000-0000-0000-0000-0000000000a1';
+delete from childmonitor.time_limits where id = '50000000-0000-0000-0000-0000000000a1';
+delete from childmonitor.categories where name = 'Board games';
+select is((select detail->>'from' from childmonitor.activity where kind = 'child_renamed' and subject = 'Noa B'), 'Noa', 'a rename keeps the old name');
+select is((select count(*)::int from childmonitor.activity where kind = 'schedule_changed' and subject = 'Noa B'), 1, 'offline schedule changes are logged');
+select is((select string_agg(kind || ':' || subject, ',' order by id) from childmonitor.activity where id > current_setting('t.act0')::bigint and (kind like 'category%' or kind like 'site%')),
+          'category_added:Chess,category_renamed:Board games,site_categorized:zzchess.example,category_removed:Board games', 'category changes are logged');
+select is((select string_agg(kind || ':' || subject || ':' || coalesce(detail->>'from', '') || '>' || coalesce(detail->>'to', ''), ',' order by id)
+             from childmonitor.activity where subject like '%chess.exe'),
+          'limit_added:Noa B · chess.exe:>30,limit_changed:Noa B · chess.exe:30>45,limit_removed:Noa B · chess.exe:>', 'limit changes are logged with minutes');
+reset role;
+set local role anon;
+select childmonitor.ingest(current_setting('t.tok2'), '{"agent_version":"9.9.9"}'::jsonb);
+reset role;
+select is((select count(*)::int from childmonitor.activity where kind = 'laptop_updated' and detail->>'to' = '9.9.9'), 1, 'a client update is logged');
+select is((select count(*)::int from childmonitor.activity where home_id = current_setting('t.hb')::uuid), 0, 'a deleted home''s log goes with it');
+select is((select count(*)::int from childmonitor.activity where kind = 'home_deleted' and home_id is null and subject = 'Ben home'), 1, 'deleting a home is logged for the operator');
+-- super admin feed: every home, never the subject
+set local role authenticated;
+select set_config('request.jwt.claims', :'UA', true);
+select throws_ok($$ select * from childmonitor.admin_activity() $$, 'forbidden');
+set local test.admin = 'on';
+select ok((select count(*) from childmonitor.admin_activity(null, 200) where home = 'Ann home' and kind = 'category_added') > 0, 'super admin sees activity in every home');
+select is((select home from childmonitor.admin_activity(null, 200) where kind = 'home_deleted'), 'Ben home', 'super admin sees which home was deleted');
+select is((select count(*)::int from childmonitor.admin_activity(null, 200) where kind = 'signups_closed'), 1, 'sign-up changes are logged');
+select ok((select string_agg(row_to_json(x)::text, '') from childmonitor.admin_activity(null, 200) x) !~ '(Noa|Dan|chess|lichess|Chess|laptop")', 'the feed never shows children, laptops, apps or sites');
+select is((select count(*)::int from childmonitor.admin_activity((select max(id) from childmonitor.activity), 3)), 3, 'the feed pages by id');
+set local test.admin = 'off';
+reset role;
+-- size: newest 5000 per home, 180 days
+insert into childmonitor.activity(home_id, kind) select current_setting('t.ha')::uuid, 'filler' from generate_series(1, 5100);
+select is((select count(*)::int from childmonitor.activity where home_id = current_setting('t.ha')::uuid), 5000, 'a home keeps its newest 5000 entries');
+insert into childmonitor.activity(home_id, kind, at) values (current_setting('t.ha')::uuid, 'ancient', now() - interval '181 days');
+update childmonitor.meta set value = now() - interval '2 hours' where key = 'retention_at';
+select childmonitor.apply_retention();
+select is((select count(*)::int from childmonitor.activity where kind = 'ancient'), 0, 'entries older than 180 days are deleted');
 
 select * from finish();
 rollback;

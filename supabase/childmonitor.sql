@@ -304,6 +304,7 @@ begin
   delete from childmonitor.app_sessions where started_at < now() - interval '90 days';
   delete from childmonitor.web_sessions where started_at < now() - interval '90 days';
   delete from childmonitor.device_events where at < now() - interval '90 days';
+  delete from childmonitor.activity where at < now() - interval '180 days';
 end $$;
 
 create or replace function childmonitor.ingest(token text, batch jsonb)
@@ -605,9 +606,11 @@ end $$;
 
 create or replace function childmonitor.copy_templates(h uuid) returns void
 language sql security definer set search_path = '' as $$
+  select set_config('childmonitor.copying', 'on', true); -- the activity log skips a new home's defaults
   insert into childmonitor.categories(home_id, name, color, position) select h, name, color, position from childmonitor.template_categories;
   insert into childmonitor.site_categories(home_id, kind, pattern, category, source)
   select h, kind, pattern, category, 'auto' from childmonitor.template_site_categories;
+  select set_config('childmonitor.copying', 'off', true);
 $$;
 revoke all on function childmonitor.copy_templates(uuid) from public, anon, authenticated;
 
@@ -698,6 +701,7 @@ begin
   if not public.is_admin() then raise exception 'forbidden'; end if;
   insert into childmonitor.settings(key, value) values ('signups_open', to_jsonb(open))
   on conflict (key) do update set value = excluded.value;
+  perform childmonitor.log_activity(null, case when open then 'signups_opened' else 'signups_closed' end, null);
 end $$;
 revoke all on function childmonitor.admin_overview() from public, anon;
 revoke all on function childmonitor.admin_set_signups(boolean) from public, anon;
@@ -717,5 +721,205 @@ begin
     execute format('alter table childmonitor.%I add constraint %I check (%s)', c.t, c.n, c.expr);
   end loop;
 end $$;
+
+-- ===== Activity log: who changed what in a home, plus laptop milestones. Never what children do. =====
+-- Written only by the triggers and functions below; parents read their own home's log, nobody edits it.
+create table if not exists childmonitor.activity (
+  id bigint generated always as identity primary key,
+  at timestamptz not null default now(),
+  home_id uuid references childmonitor.homes(id) on delete cascade, -- null: operator-level (home deleted, sign-ups)
+  actor uuid,        -- the signed-in account; null for laptops
+  actor_name text,   -- kept at write time, so it survives the account
+  kind text not null,
+  subject text,      -- the child, laptop, category or site; never shown to the operator
+  detail jsonb
+);
+create index if not exists activity_home_id on childmonitor.activity (home_id, id desc);
+alter table childmonitor.activity enable row level security;
+revoke all on childmonitor.activity from public, anon, authenticated;
+grant select on childmonitor.activity to authenticated;
+drop policy if exists activity_home on childmonitor.activity;
+create policy activity_home on childmonitor.activity for select to authenticated using (home_id = (select childmonitor.my_home()));
+
+create or replace function childmonitor.log_activity(home uuid, what text, subj text, info jsonb default null, laptop boolean default false)
+returns void language plpgsql security definer set search_path = '' as $$
+declare who uuid := case when laptop then null else auth.uid() end;
+begin
+  -- inside a home's own deletion its rows are going away too
+  if home is not null and not exists (select 1 from childmonitor.homes where id = home) then return; end if;
+  insert into childmonitor.activity(home_id, actor, actor_name, kind, subject, detail)
+  values (home, who, (select coalesce(u.raw_user_meta_data->>'full_name', u.email::text) from auth.users u where u.id = who),
+          what, left(subj, 200), info);
+end $$;
+
+create or replace function childmonitor.member_label(member uuid) returns text
+language sql stable security definer set search_path = '' as $$
+  select coalesce(u.raw_user_meta_data->>'full_name', u.email::text) from auth.users u where u.id = member
+$$;
+
+-- A home keeps its newest 5000 entries.
+create or replace function childmonitor.trim_activity() returns trigger
+language plpgsql security definer set search_path = '' as $$
+declare h uuid; cutoff bigint;
+begin
+  for h in select distinct home_id from new_rows loop
+    select x.id into cutoff from childmonitor.activity x where x.home_id is not distinct from h order by x.id desc offset 4999 limit 1;
+    if cutoff is not null then delete from childmonitor.activity where home_id is not distinct from h and id < cutoff; end if;
+  end loop;
+  return null;
+end $$;
+drop trigger if exists keep_newest on childmonitor.activity;
+create trigger keep_newest after insert on childmonitor.activity referencing new table as new_rows
+  for each statement execute function childmonitor.trim_activity();
+
+create or replace function childmonitor.log_homes() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if tg_op = 'INSERT' then perform childmonitor.log_activity(new.id, 'home_created', new.name);
+  else perform childmonitor.log_activity(null, 'home_deleted', old.name); end if;
+  return null;
+end $$;
+
+create or replace function childmonitor.log_members() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if tg_op = 'INSERT' and new.role = 'parent' then
+    perform childmonitor.log_activity(new.home_id, 'parent_joined', childmonitor.member_label(new.user_id));
+  elsif tg_op = 'DELETE' then
+    perform childmonitor.log_activity(old.home_id, 'parent_removed', childmonitor.member_label(old.user_id));
+  end if;
+  return null;
+end $$;
+
+create or replace function childmonitor.log_invites() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if tg_op = 'INSERT' then perform childmonitor.log_activity(new.home_id, 'invite_made', null);
+  elsif old.used_at is null then perform childmonitor.log_activity(old.home_id, 'invite_revoked', null); end if;
+  return null;
+end $$;
+
+create or replace function childmonitor.log_children() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if tg_op = 'INSERT' then perform childmonitor.log_activity(new.home_id, 'child_added', new.name);
+  elsif tg_op = 'DELETE' then perform childmonitor.log_activity(old.home_id, 'child_removed', old.name);
+  else
+    if new.name is distinct from old.name then
+      perform childmonitor.log_activity(new.home_id, 'child_renamed', new.name, jsonb_build_object('from', old.name)); end if;
+    if new.offline is distinct from old.offline then
+      perform childmonitor.log_activity(new.home_id, 'schedule_changed', new.name); end if;
+  end if;
+  return null;
+end $$;
+
+create or replace function childmonitor.log_devices() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if tg_op = 'INSERT' then perform childmonitor.log_activity(new.home_id, 'laptop_added', new.name); return null; end if;
+  if tg_op = 'DELETE' then perform childmonitor.log_activity(old.home_id, 'laptop_removed', old.name); return null; end if;
+  if new.name is distinct from old.name then
+    perform childmonitor.log_activity(new.home_id, 'laptop_renamed', new.name, jsonb_build_object('from', old.name)); end if;
+  if new.token_hash is distinct from old.token_hash then
+    perform childmonitor.log_activity(new.home_id, 'laptop_reset', new.name); end if;
+  if old.last_seen_at is null and new.last_seen_at is not null then
+    perform childmonitor.log_activity(new.home_id, 'laptop_connected', new.name, null, true); end if;
+  if old.agent_version is not null and new.agent_version is distinct from old.agent_version then
+    perform childmonitor.log_activity(new.home_id, 'laptop_updated', new.name,
+      jsonb_build_object('from', old.agent_version, 'to', new.agent_version), true); end if;
+  return null;
+end $$;
+
+create or replace function childmonitor.log_limits() returns trigger
+language plpgsql security definer set search_path = '' as $$
+declare r childmonitor.time_limits; subj text;
+begin
+  if tg_op = 'DELETE' then r := old; else r := new; end if;
+  select c.name || ' · ' || coalesce(r.app, r.category) into subj from childmonitor.children c where c.id = r.child_id;
+  if subj is null then return null; end if; -- the child is being removed
+  if tg_op = 'INSERT' then
+    perform childmonitor.log_activity(r.home_id, 'limit_added', subj, jsonb_build_object('to', r.minutes));
+  elsif tg_op = 'DELETE' then
+    perform childmonitor.log_activity(r.home_id, 'limit_removed', subj);
+  else
+    if new.minutes <> old.minutes then
+      perform childmonitor.log_activity(r.home_id, 'limit_changed', subj, jsonb_build_object('from', old.minutes, 'to', new.minutes)); end if;
+    if (new.extra_minutes, new.extra_on) is distinct from (old.extra_minutes, old.extra_on) then
+      perform childmonitor.log_activity(r.home_id, 'limit_extended', subj, jsonb_build_object('to', new.extra_minutes)); end if;
+  end if;
+  return null;
+end $$;
+
+create or replace function childmonitor.log_categories() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if current_setting('childmonitor.copying', true) = 'on' then return null; end if;
+  if tg_op = 'INSERT' then perform childmonitor.log_activity(new.home_id, 'category_added', new.name);
+  elsif tg_op = 'DELETE' then perform childmonitor.log_activity(old.home_id, 'category_removed', old.name);
+  elsif new.name is distinct from old.name then
+    perform childmonitor.log_activity(new.home_id, 'category_renamed', new.name, jsonb_build_object('from', old.name)); end if;
+  return null;
+end $$;
+
+-- A site or app put in a category or taken out. Changes that only follow a category rename or removal aren't logged.
+create or replace function childmonitor.log_sites() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if current_setting('childmonitor.copying', true) = 'on' then return null; end if;
+  if tg_op <> 'INSERT' and not exists (select 1 from childmonitor.categories where home_id = old.home_id and name = old.category) then
+    return null; end if;
+  if tg_op = 'DELETE' then
+    perform childmonitor.log_activity(old.home_id, 'site_uncategorized', old.pattern, jsonb_build_object('category', old.category));
+  elsif tg_op = 'INSERT' or new.category is distinct from old.category then
+    perform childmonitor.log_activity(new.home_id, 'site_categorized', new.pattern, jsonb_build_object('category', new.category));
+  end if;
+  return null;
+end $$;
+
+create or replace function childmonitor.log_diagnostics() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform childmonitor.log_activity(new.home_id, 'diagnostics_sent', null);
+  return null;
+end $$;
+
+do $$
+declare c record;
+begin
+  for c in select * from (values
+    ('homes', 'log_homes', 'insert or delete'),
+    ('home_members', 'log_members', 'insert or delete'),
+    ('invites', 'log_invites', 'insert or delete'),
+    ('children', 'log_children', 'insert or delete or update of name, offline'),
+    ('devices', 'log_devices', 'insert or delete or update of name, token_hash, last_seen_at, agent_version'),
+    ('time_limits', 'log_limits', 'insert or delete or update of minutes, extra_minutes, extra_on'),
+    ('categories', 'log_categories', 'insert or delete or update of name'),
+    ('site_categories', 'log_sites', 'insert or delete or update of category'),
+    ('diagnostics', 'log_diagnostics', 'insert')) v(t, f, ev) loop
+    execute format('drop trigger if exists log on childmonitor.%I', c.t);
+    execute format('create trigger log after %s on childmonitor.%I for each row execute function childmonitor.%I()', c.ev, c.t, c.f);
+    execute format('revoke all on function childmonitor.%I() from public, anon, authenticated', c.f);
+  end loop;
+  revoke all on function childmonitor.log_activity(uuid, text, text, jsonb, boolean) from public, anon, authenticated;
+  revoke all on function childmonitor.member_label(uuid) from public, anon, authenticated;
+  revoke all on function childmonitor.trim_activity() from public, anon, authenticated;
+end $$;
+
+-- Super admin feed: every home's activity, without subjects or details (only a deleted home's name).
+create or replace function childmonitor.admin_activity(before bigint default null, lim int default 50)
+returns table(id bigint, at timestamptz, home text, actor_name text, kind text)
+language plpgsql stable security definer set search_path = '' as $$
+#variable_conflict use_column
+begin
+  if not public.is_admin() then raise exception 'forbidden'; end if;
+  return query
+  select a.id, a.at, coalesce(h.name, case when a.kind = 'home_deleted' then a.subject end), a.actor_name, a.kind
+    from childmonitor.activity a left join childmonitor.homes h on h.id = a.home_id
+   where before is null or a.id < before
+   order by a.id desc
+   limit greatest(1, least(lim, 200));
+end $$;
+revoke all on function childmonitor.admin_activity(bigint, int) from public, anon;
+grant execute on function childmonitor.admin_activity(bigint, int) to authenticated;
 
 commit;
