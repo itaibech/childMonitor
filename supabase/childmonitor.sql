@@ -62,6 +62,7 @@ begin
   if not exists (select 1 from pg_catalog.pg_timezone_names where name = tz) then raise exception 'bad timezone'; end if;
   insert into childmonitor.homes(name, timezone, created_by) values (trim(home_name), tz, auth.uid()) returning id into h;
   insert into childmonitor.home_members(home_id, user_id, role) values (h, auth.uid(), 'owner');
+  perform childmonitor.copy_templates(h);
   return h;
 end $$;
 
@@ -225,24 +226,6 @@ alter table childmonitor.web_sessions enable row level security;
 alter table childmonitor.device_events enable row level security;
 alter table childmonitor.device_users enable row level security;
 
-drop policy if exists children_admin on childmonitor.children;
-create policy children_admin on childmonitor.children for all
-  using (public.is_admin()) with check (public.is_admin());
-drop policy if exists devices_admin on childmonitor.devices;
-create policy devices_admin on childmonitor.devices for all
-  using (public.is_admin()) with check (public.is_admin());
-drop policy if exists device_users_select on childmonitor.device_users;
-create policy device_users_select on childmonitor.device_users for select
-  using (public.is_admin());
-drop policy if exists device_users_update on childmonitor.device_users;
-create policy device_users_update on childmonitor.device_users for update
-  using (public.is_admin()) with check (public.is_admin());
-drop policy if exists app_sessions_select on childmonitor.app_sessions;
-create policy app_sessions_select on childmonitor.app_sessions for select using (public.is_admin());
-drop policy if exists web_sessions_select on childmonitor.web_sessions;
-create policy web_sessions_select on childmonitor.web_sessions for select using (public.is_admin());
-drop policy if exists device_events_select on childmonitor.device_events;
-create policy device_events_select on childmonitor.device_events for select using (public.is_admin());
 
 revoke all on all tables in schema childmonitor from anon, authenticated;
 revoke all on all sequences in schema childmonitor from anon, authenticated;
@@ -256,9 +239,10 @@ create or replace function childmonitor.create_device(child uuid, device_name te
 returns text language plpgsql security definer set search_path = '' as $$
 declare tok text := encode(extensions.gen_random_bytes(32), 'hex');
 begin
-  if not public.is_admin() then raise exception 'forbidden'; end if;
-  insert into childmonitor.devices(child_id, name, token_hash)
-  values (child, device_name, encode(extensions.digest(convert_to(tok, 'utf8'), 'sha256'), 'hex'));
+  if not exists (select 1 from childmonitor.children c where c.id = child and c.home_id = childmonitor.my_home())
+    then raise exception 'forbidden'; end if;
+  insert into childmonitor.devices(child_id, home_id, name, token_hash)
+  values (child, childmonitor.my_home(), device_name, childmonitor.token_hash(tok));
   return tok;
 end $$;
 
@@ -266,29 +250,27 @@ create or replace function childmonitor.reset_device_token(device uuid)
 returns text language plpgsql security definer set search_path = '' as $$
 declare tok text := encode(extensions.gen_random_bytes(32), 'hex');
 begin
-  if not public.is_admin() then raise exception 'forbidden'; end if;
-  update childmonitor.devices
-     set token_hash = encode(extensions.digest(convert_to(tok, 'utf8'), 'sha256'), 'hex')
-   where id = device;
-  if not found then raise exception 'unknown device'; end if;
+  update childmonitor.devices set token_hash = childmonitor.token_hash(tok)
+   where id = device and home_id = childmonitor.my_home();
+  if not found then raise exception 'forbidden'; end if;
   return tok;
 end $$;
 
 -- Ingest helpers (internal; not granted to anon)
 create or replace function childmonitor.ingest_sessions(dev uuid, batch jsonb)
 returns int language plpgsql security definer set search_path = '' as $$
-declare n int := 0; c int;
+declare n int := 0; c int; h uuid := (select home_id from childmonitor.devices where id = dev);
 begin
-  insert into childmonitor.app_sessions(id, device_id, win_user, process, exe_path, title, started_at, ended_at)
-  select r.id, dev, r.win_user, r.process, r.exe_path, left(r.title, 300), r.started_at, r.ended_at
+  insert into childmonitor.app_sessions(id, device_id, home_id, win_user, process, exe_path, title, started_at, ended_at)
+  select r.id, dev, h, r.win_user, r.process, r.exe_path, left(r.title, 300), r.started_at, r.ended_at
     from jsonb_to_recordset(batch->'app_sessions') as r(id uuid, win_user text, process text, exe_path text, title text, started_at timestamptz, ended_at timestamptz)
   on conflict (id) do update
     set ended_at = greatest(childmonitor.app_sessions.ended_at, excluded.ended_at), title = excluded.title
     where childmonitor.app_sessions.device_id = excluded.device_id;
   get diagnostics c = row_count; n := n + c;
 
-  insert into childmonitor.web_sessions(id, device_id, win_user, browser, url, domain, title, started_at, ended_at)
-  select r.id, dev, r.win_user, r.browser, left(r.url, 2000),
+  insert into childmonitor.web_sessions(id, device_id, home_id, win_user, browser, url, domain, title, started_at, ended_at)
+  select r.id, dev, h, r.win_user, r.browser, left(r.url, 2000),
          lower(substring(r.url from '^[a-zA-Z]+://([^/:?#]+)')), left(r.title, 300), r.started_at, r.ended_at
     from jsonb_to_recordset(batch->'web_sessions') as r(id uuid, win_user text, browser text, url text, title text, started_at timestamptz, ended_at timestamptz)
   on conflict (id) do update
@@ -296,8 +278,8 @@ begin
     where childmonitor.web_sessions.device_id = excluded.device_id;
   get diagnostics c = row_count; n := n + c;
 
-  insert into childmonitor.device_events(id, device_id, win_user, kind, detail, at)
-  select r.id, dev, r.win_user, r.kind, r.detail, r.at
+  insert into childmonitor.device_events(id, device_id, home_id, win_user, kind, detail, at)
+  select r.id, dev, h, r.win_user, r.kind, r.detail, r.at
     from jsonb_to_recordset(batch->'events') as r(id uuid, win_user text, kind text, detail jsonb, at timestamptz)
   on conflict (id) do nothing;
   get diagnostics c = row_count; n := n + c;
@@ -330,8 +312,8 @@ begin
 
   n := childmonitor.ingest_sessions(dev, batch);
 
-  insert into childmonitor.device_users(device_id, sid, win_user, is_admin, supervised)
-  select dev, r.sid, r.win_user, coalesce(r.is_admin, false), not coalesce(r.is_admin, false)
+  insert into childmonitor.device_users(device_id, home_id, sid, win_user, is_admin, supervised)
+  select dev, (select home_id from childmonitor.devices where id = dev), r.sid, r.win_user, coalesce(r.is_admin, false), not coalesce(r.is_admin, false)
     from jsonb_to_recordset(batch->'users') as r(sid text, win_user text, is_admin boolean)
    where r.sid is not null
   on conflict (device_id, sid) do update set win_user = excluded.win_user, is_admin = excluded.is_admin;
@@ -375,9 +357,6 @@ create table if not exists childmonitor.diagnostics (
   body text not null check (length(body) <= 200000)
 );
 alter table childmonitor.diagnostics enable row level security;
-drop policy if exists diagnostics_admin on childmonitor.diagnostics;
-create policy diagnostics_admin on childmonitor.diagnostics for all
-  using (public.is_admin()) with check (public.is_admin());
 grant select, insert, delete on childmonitor.diagnostics to authenticated;
 
 -- Child photo: a small square JPEG (resized in the browser) stored inline, admin-only through the children policy.
@@ -405,13 +384,18 @@ create table if not exists childmonitor.site_categories (
 
 alter table childmonitor.categories enable row level security;
 alter table childmonitor.site_categories enable row level security;
-drop policy if exists categories_admin on childmonitor.categories;
-create policy categories_admin on childmonitor.categories for all using (public.is_admin()) with check (public.is_admin());
-drop policy if exists site_categories_admin on childmonitor.site_categories;
-create policy site_categories_admin on childmonitor.site_categories for all using (public.is_admin()) with check (public.is_admin());
 grant select, insert, update, delete on childmonitor.categories, childmonitor.site_categories to authenticated;
 
-insert into childmonitor.categories(name, color, position) values
+-- Defaults copied into every new home (create_home). Editing these doesn't change existing homes.
+create table if not exists childmonitor.template_categories (
+  name text primary key, color text not null, position int not null);
+create table if not exists childmonitor.template_site_categories (
+  kind text not null, pattern text not null, category text not null references childmonitor.template_categories(name),
+  primary key (kind, pattern));
+alter table childmonitor.template_categories enable row level security;
+alter table childmonitor.template_site_categories enable row level security;
+
+insert into childmonitor.template_categories(name, color, position) values
   ('School', '#3c9d74', 1), ('Search', '#5b9fd0', 2), ('News', '#6c7a96', 3), ('Video', '#e0607e', 4), ('Music', '#c77dd6', 5),
   ('Games', '#f2b84b', 6), ('Social', '#9b7fe6', 7), ('Messaging', '#3fb8b0', 8), ('Shopping', '#e88a4f', 9),
   ('Sports', '#7cb342', 10), ('Tools', '#a3afc2', 11)
@@ -419,8 +403,8 @@ on conflict (name) do nothing;
 
 -- Built-in list. Only adds what is missing, so the parent's own choices and edits are never overwritten.
 -- ponytail: hand-made list of common sites and apps (global + Israel); the "Needs a category" queue covers the rest.
-insert into childmonitor.site_categories(kind, pattern, category, source)
-select v.kind, v.pattern, v.category, 'auto'
+insert into childmonitor.template_site_categories(kind, pattern, category)
+select v.kind, v.pattern, v.category
   from (values
   ('site','ac.il','School'), ('site','k12.il','School'), ('site','edu','School'), ('site','gov.il','School'), ('site','gov','School'),
   ('site','classroom.google.com','School'), ('site','docs.google.com','School'), ('site','drive.google.com','School'),
@@ -530,8 +514,6 @@ create table if not exists childmonitor.time_limits (
   unique (child_id, category)
 );
 alter table childmonitor.time_limits enable row level security;
-drop policy if exists time_limits_admin on childmonitor.time_limits;
-create policy time_limits_admin on childmonitor.time_limits for all using (public.is_admin()) with check (public.is_admin());
 grant select, insert, update, delete on childmonitor.time_limits to authenticated;
 
 -- Adds minutes to today's extension (a negative number takes some back, never below 0). Runs as the caller: RLS applies.
@@ -560,3 +542,77 @@ returns jsonb language sql stable security definer set search_path = '' as $$
    where d.id = dev
 $$;
 revoke all on function childmonitor.limits_for(uuid) from public, anon, authenticated;
+
+-- ===== Separate homes: every row belongs to a home =====
+
+-- One-time move from the single-admin layout: today's data becomes the first home (owner itai.bechor@gmail.com).
+-- Skipped once children has home_id, so re-running this file changes nothing.
+do $$
+declare h uuid; owner uuid; t text;
+  tables text[] := array['children', 'devices', 'app_sessions', 'web_sessions', 'device_events', 'device_users',
+                         'categories', 'site_categories', 'time_limits', 'diagnostics'];
+begin
+  if exists (select 1 from information_schema.columns
+              where table_schema = 'childmonitor' and table_name = 'children' and column_name = 'home_id') then return; end if;
+  select id into owner from auth.users where email = 'itai.bechor@gmail.com' order by created_at limit 1;
+  if owner is not null then
+    insert into childmonitor.homes(name, timezone, created_by) values ('Bechor home', 'Asia/Jerusalem', owner) returning id into h;
+    insert into childmonitor.home_members(home_id, user_id, role) values (h, owner, 'owner');
+  elsif exists (select 1 from childmonitor.children) or exists (select 1 from childmonitor.diagnostics) then
+    raise exception 'existing data but no account itai.bechor@gmail.com to own it';
+  else
+    delete from childmonitor.site_categories; -- only the old built-in seed; every new home gets its own copy
+    delete from childmonitor.categories;
+  end if;
+  foreach t in array tables loop
+    execute format('alter table childmonitor.%I add column home_id uuid references childmonitor.homes(id) on delete cascade', t);
+    execute format('update childmonitor.%I set home_id = $1', t) using h;
+    execute format('alter table childmonitor.%I alter column home_id set not null, alter column home_id set default childmonitor.my_home()', t);
+    execute format('create index on childmonitor.%I (home_id)', t);
+  end loop;
+
+  -- A row can only point at a parent row of the same home.
+  alter table childmonitor.children add unique (id, home_id);
+  alter table childmonitor.devices add unique (id, home_id),
+    add foreign key (child_id, home_id) references childmonitor.children(id, home_id) on delete cascade;
+  alter table childmonitor.time_limits add foreign key (child_id, home_id) references childmonitor.children(id, home_id) on delete cascade;
+  foreach t in array array['app_sessions', 'web_sessions', 'device_events', 'device_users'] loop
+    execute format('alter table childmonitor.%I add foreign key (device_id, home_id) references childmonitor.devices(id, home_id) on delete cascade', t);
+  end loop;
+
+  -- Category names are unique per home.
+  alter table childmonitor.site_categories drop constraint site_categories_category_fkey, drop constraint site_categories_pkey;
+  alter table childmonitor.time_limits drop constraint time_limits_category_fkey;
+  alter table childmonitor.categories drop constraint categories_pkey, add primary key (home_id, name);
+  alter table childmonitor.site_categories add primary key (home_id, kind, pattern),
+    add foreign key (home_id, category) references childmonitor.categories(home_id, name) on update cascade on delete cascade;
+  alter table childmonitor.time_limits
+    add foreign key (home_id, category) references childmonitor.categories(home_id, name) on update cascade on delete cascade;
+end $$;
+
+create or replace function childmonitor.copy_templates(h uuid) returns void
+language sql security definer set search_path = '' as $$
+  insert into childmonitor.categories(home_id, name, color, position) select h, name, color, position from childmonitor.template_categories;
+  insert into childmonitor.site_categories(home_id, kind, pattern, category, source)
+  select h, kind, pattern, category, 'auto' from childmonitor.template_site_categories;
+$$;
+revoke all on function childmonitor.copy_templates(uuid) from public, anon, authenticated;
+
+-- Parents see and change only their own home. public.is_admin() gets nothing here.
+do $$
+declare t text;
+begin
+  foreach t in array array['children', 'devices', 'categories', 'site_categories', 'time_limits', 'diagnostics'] loop
+    execute format('drop policy if exists %I on childmonitor.%I', t || '_admin', t);
+    execute format('drop policy if exists %I on childmonitor.%I', t || '_home', t);
+    execute format('create policy %I on childmonitor.%I for all using (home_id = (select childmonitor.my_home())) with check (home_id = (select childmonitor.my_home()))', t || '_home', t);
+  end loop;
+  foreach t in array array['app_sessions', 'web_sessions', 'device_events', 'device_users'] loop
+    execute format('drop policy if exists %I on childmonitor.%I', t || '_select', t);
+    execute format('drop policy if exists %I on childmonitor.%I', t || '_home', t);
+    execute format('create policy %I on childmonitor.%I for select using (home_id = (select childmonitor.my_home()))', t || '_home', t);
+  end loop;
+  drop policy if exists device_users_update on childmonitor.device_users;
+  create policy device_users_update on childmonitor.device_users for update
+    using (home_id = (select childmonitor.my_home())) with check (home_id = (select childmonitor.my_home()));
+end $$;
