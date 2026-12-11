@@ -1,3 +1,5 @@
+-- Function bodies may name columns the one-time migration below adds, so check them at call time.
+set check_function_bodies = off;
 set search_path to childmonitor, public;
 
 create schema if not exists childmonitor;
@@ -309,6 +311,8 @@ begin
    where token_hash = encode(extensions.digest(convert_to(token, 'utf8'), 'sha256'), 'hex');
   if dev is null then raise exception 'invalid token'; end if;
   batch := coalesce(batch, '{}'::jsonb);
+  if (select coalesce(sum(jsonb_array_length(batch->k)), 0) from unnest(array['app_sessions', 'web_sessions', 'events', 'users']) k
+       where jsonb_typeof(batch->k) = 'array') > 500 then raise exception 'batch too large'; end if;
 
   n := childmonitor.ingest_sessions(dev, batch);
 
@@ -340,17 +344,22 @@ grant execute on function childmonitor.ingest(text, jsonb) to anon, authenticate
 grant execute on function childmonitor.create_device(uuid, text) to authenticated;
 grant execute on function childmonitor.reset_device_token(uuid) to authenticated;
 
--- Private bucket for the Windows client zip: only the admin can list, download (signed URL) or upload it.
+-- Private bucket for the Windows client zip.
 insert into storage.buckets (id, name, public, file_size_limit)
 values ('childmonitor-client', 'childmonitor-client', false, 52428800)
 on conflict (id) do update set public = false;
 
+-- Only the operator uploads; any parent with a home can download the zip (nothing else in the bucket).
 drop policy if exists childmonitor_client_admin on storage.objects;
-create policy childmonitor_client_admin on storage.objects for all to authenticated
+drop policy if exists childmonitor_client_upload on storage.objects;
+create policy childmonitor_client_upload on storage.objects for all to authenticated
   using (bucket_id = 'childmonitor-client' and public.is_admin())
   with check (bucket_id = 'childmonitor-client' and public.is_admin());
+drop policy if exists childmonitor_client_read on storage.objects;
+create policy childmonitor_client_read on storage.objects for select to authenticated
+  using (bucket_id = 'childmonitor-client' and name = 'ChildMonitor.zip' and childmonitor.my_home() is not null);
 
--- Diagnostics pasted from a laptop on the Install page, for troubleshooting. Admin-only.
+-- Diagnostics pasted from a laptop on the Install page, for troubleshooting. Per home.
 create table if not exists childmonitor.diagnostics (
   id bigint generated always as identity primary key,
   created_at timestamptz not null default now(),
@@ -500,7 +509,7 @@ revoke all on function childmonitor.uncategorized(timestamptz) from public, anon
 grant execute on function childmonitor.uncategorized(timestamptz) to authenticated;
 
 -- Daily time limits per child, on one app (lowercase exe) or on a category (all its apps together).
--- extra_minutes is the parent's extension for the day extra_on (Asia/Jerusalem), so it lapses at midnight by itself.
+-- extra_minutes is the parent's extension for the day extra_on (the home's time zone), so it lapses at midnight by itself.
 create table if not exists childmonitor.time_limits (
   id uuid primary key default gen_random_uuid(),
   child_id uuid not null references childmonitor.children(id) on delete cascade,
@@ -520,8 +529,8 @@ grant select, insert, update, delete on childmonitor.time_limits to authenticate
 create or replace function childmonitor.extend_limit(lim uuid, add_minutes int)
 returns void language sql security invoker set search_path = '' as $$
   update childmonitor.time_limits
-     set extra_minutes = least(1440, greatest(0, add_minutes + case when extra_on = (now() at time zone 'Asia/Jerusalem')::date then extra_minutes else 0 end)),
-         extra_on = (now() at time zone 'Asia/Jerusalem')::date
+     set extra_minutes = least(1440, greatest(0, add_minutes + case when extra_on = (now() at time zone childmonitor.home_timezone(home_id))::date then extra_minutes else 0 end)),
+         extra_on = (now() at time zone childmonitor.home_timezone(home_id))::date
    where id = lim
 $$;
 revoke all on function childmonitor.extend_limit(uuid, int) from public, anon;
@@ -533,12 +542,13 @@ returns jsonb language sql stable security definer set search_path = '' as $$
   select coalesce(jsonb_agg(jsonb_build_object(
            'id', l.id,
            'name', coalesce(l.app, l.category),
-           'minutes', l.minutes + case when l.extra_on = (now() at time zone 'Asia/Jerusalem')::date then l.extra_minutes else 0 end,
+           'minutes', l.minutes + case when l.extra_on = (now() at time zone h.timezone)::date then l.extra_minutes else 0 end,
            'apps', case when l.app is not null then jsonb_build_array(l.app) else
              coalesce((select jsonb_agg(s.pattern order by s.pattern) from childmonitor.site_categories s
-                        where s.kind = 'app' and s.category = l.category), '[]'::jsonb) end)
+                        where s.home_id = l.home_id and s.kind = 'app' and s.category = l.category), '[]'::jsonb) end)
          order by l.id), '[]'::jsonb)
     from childmonitor.time_limits l join childmonitor.devices d on d.child_id = l.child_id
+    join childmonitor.homes h on h.id = l.home_id
    where d.id = dev
 $$;
 revoke all on function childmonitor.limits_for(uuid) from public, anon, authenticated;
@@ -616,3 +626,44 @@ begin
   create policy device_users_update on childmonitor.device_users for update
     using (home_id = (select childmonitor.my_home())) with check (home_id = (select childmonitor.my_home()));
 end $$;
+
+create or replace function childmonitor.home_timezone(h uuid) returns text
+language sql stable security definer set search_path = '' as $$
+  select timezone from childmonitor.homes where id = h
+$$;
+revoke all on function childmonitor.home_timezone(uuid) from public, anon;
+grant execute on function childmonitor.home_timezone(uuid) to authenticated;
+
+-- Caps per home, so one home can't fill the shared database.
+-- ponytail: count-then-insert can overshoot by a row or two under concurrent inserts; a per-home lock if that matters.
+create or replace function childmonitor.enforce_cap() returns trigger
+language plpgsql security definer set search_path = '' as $$
+declare n int;
+begin
+  execute format('select count(*) from childmonitor.%I where home_id = $1', tg_table_name) into n using new.home_id;
+  if n >= tg_argv[0]::int then raise exception 'limit reached: %', tg_table_name; end if;
+  return new;
+end $$;
+revoke all on function childmonitor.enforce_cap() from public, anon, authenticated;
+do $$
+declare c record;
+begin
+  for c in select * from (values ('children', 10), ('devices', 20), ('categories', 200), ('site_categories', 2000)) v(t, n) loop
+    execute format('drop trigger if exists cap on childmonitor.%I', c.t);
+    execute format('create trigger cap before insert on childmonitor.%I for each row execute function childmonitor.enforce_cap(%s)', c.t, c.n);
+  end loop;
+end $$;
+
+-- Diagnostics: a home keeps its newest 20.
+create or replace function childmonitor.trim_diagnostics() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  delete from childmonitor.diagnostics d where d.id in (
+    select x.id from childmonitor.diagnostics x where x.home_id in (select distinct home_id from new_rows)
+     and x.id not in (select y.id from childmonitor.diagnostics y where y.home_id = x.home_id order by y.id desc limit 20));
+  return null;
+end $$;
+revoke all on function childmonitor.trim_diagnostics() from public, anon, authenticated;
+drop trigger if exists keep_newest on childmonitor.diagnostics;
+create trigger keep_newest after insert on childmonitor.diagnostics referencing new table as new_rows
+  for each statement execute function childmonitor.trim_diagnostics();

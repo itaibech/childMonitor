@@ -1,5 +1,5 @@
 begin;
-select plan(88);
+select plan(98);
 
 -- Parents: A (home A), B (home B), C/D/E (invites). Act as one with: set local role authenticated + request.jwt.claims.
 \set UA '{"sub":"a0000000-0000-0000-0000-00000000000a","email":"a@x.test","app_metadata":{"provider":"google"}}'
@@ -209,6 +209,48 @@ select throws_ok($$ insert into childmonitor.diagnostics(body) values ('x') $$, 
 select is((select count(*)::int from childmonitor.children) + (select count(*)::int from childmonitor.categories), 0, 'someone with no home sees nothing');
 reset role;
 
+-- ===== Home-aware functions, caps, time zones (Task 3) =====
+-- B's own 'Games' has an app A doesn't; A's Games limit must not pick it up.
+insert into childmonitor.categories(home_id, name) values (current_setting('t.hb')::uuid, 'Games');
+insert into childmonitor.site_categories(home_id, kind, pattern, category) values (current_setting('t.hb')::uuid, 'app', 'bonly.exe', 'Games')
+  on conflict do nothing;
+set local role anon;
+select ok(not (select (l->'apps') ? 'bonly.exe' from jsonb_array_elements((childmonitor.ingest(current_setting('t.tok2'), '{}'::jsonb))->'limits') l where l->>'name' = 'Games'),
+          'a category limit covers only its own home''s apps');
+select throws_ok(format('select childmonitor.ingest(%L, %L::jsonb)', current_setting('t.tok2'),
+  jsonb_build_object('events', (select jsonb_agg(jsonb_build_object('id', gen_random_uuid(), 'kind', 'x', 'at', now())) from generate_series(1, 501)))),
+  'batch too large');
+select is((childmonitor.ingest(current_setting('t.tok2'),
+  jsonb_build_object('events', (select jsonb_agg(jsonb_build_object('id', gen_random_uuid(), 'kind', 'x', 'at', now())) from generate_series(1, 500)))))->>'accepted',
+  '500', 'a full 500-row batch is accepted');
+reset role;
+-- "today" follows the home's time zone (two zones 26 hours apart, so a fixed zone can't pass both)
+insert into childmonitor.time_limits(id, child_id, home_id, app, minutes)
+values ('50000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-000000000002', current_setting('t.hb')::uuid, 'b.exe', 30);
+set local role authenticated;
+select set_config('request.jwt.claims', :'UB', true);
+reset role; update childmonitor.homes set timezone = 'Pacific/Kiritimati' where id = current_setting('t.hb')::uuid; set local role authenticated;
+select childmonitor.extend_limit('50000000-0000-0000-0000-0000000000b1', 10);
+reset role;
+select is((select extra_on from childmonitor.time_limits where id = '50000000-0000-0000-0000-0000000000b1'), (now() at time zone 'Pacific/Kiritimati')::date, 'extra time uses the home''s day (UTC+14)');
+update childmonitor.homes set timezone = 'Etc/GMT+12' where id = current_setting('t.hb')::uuid;
+set local role authenticated;
+select childmonitor.extend_limit('50000000-0000-0000-0000-0000000000b1', 10);
+reset role;
+select is((select extra_on from childmonitor.time_limits where id = '50000000-0000-0000-0000-0000000000b1'), (now() at time zone 'Etc/GMT+12')::date, 'extra time uses the home''s day (UTC-12)');
+-- caps per home
+set local role authenticated;
+select set_config('request.jwt.claims', :'UA', true);
+select lives_ok($$ insert into childmonitor.children(name) select 'kid ' || i from generate_series(1, 9) i $$, 'a home can have 10 children');
+select throws_ok($$ insert into childmonitor.children(name) values ('eleventh') $$, 'limit reached: children');
+insert into childmonitor.diagnostics(body) select 'r' || i from generate_series(1, 25) i;
+select is((select count(*)::int from childmonitor.diagnostics), 20, 'a home keeps its newest 20 diagnostics');
+-- client zip: any parent with a home can download it; nothing else in the bucket
+select is((select string_agg(name, ',') from storage.objects where bucket_id = 'childmonitor-client'), 'ChildMonitor.zip', 'a parent can download the client zip only');
+select set_config('request.jwt.claims', :'UC', true);
+select is((select count(*)::int from storage.objects where bucket_id = 'childmonitor-client'), 0, 'someone with no home cannot download the client');
+reset role;
+
 -- ===== Invites and members =====
 set local role authenticated;
 select set_config('request.jwt.claims', :'UA', true);
@@ -216,7 +258,7 @@ select lives_ok($$ select set_config('t.inv', childmonitor.make_invite(), true) 
 select set_config('request.jwt.claims', :'UC', true);
 select is(childmonitor.redeem_invite(current_setting('t.inv'))::text, current_setting('t.ha'), 'invite joins the home');
 select is((select role from childmonitor.my_home_info()), 'parent', 'invited parent has role parent');
-select is((select count(*)::int from childmonitor.children), 1, 'invited parent sees the home''s children');
+select is((select count(*)::int from childmonitor.children), 10, 'invited parent sees the home''s children');
 select throws_ok($$ select childmonitor.remove_parent('a0000000-0000-0000-0000-00000000000a') $$, 'forbidden');
 select throws_ok($$ select childmonitor.delete_home() $$, 'forbidden');
 select set_config('request.jwt.claims', :'UB', true);
@@ -249,7 +291,7 @@ reset role;
 select is((select count(*)::int from childmonitor.children where home_id = current_setting('t.hb')::uuid)
         + (select count(*)::int from childmonitor.categories where home_id = current_setting('t.hb')::uuid)
         + (select count(*)::int from childmonitor.diagnostics where home_id = current_setting('t.hb')::uuid), 0, 'deleting a home deletes everything in it');
-select is((select count(*)::int from childmonitor.children where home_id = current_setting('t.ha')::uuid), 1, 'other homes are untouched');
+select is((select count(*)::int from childmonitor.children where home_id = current_setting('t.ha')::uuid), 10, 'other homes are untouched');
 
 select * from finish();
 rollback;
