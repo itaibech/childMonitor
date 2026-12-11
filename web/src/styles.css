@@ -377,3 +377,4 @@ details.panel[open] summary { margin-block-end: .75rem; }
 .activity { list-style: none; padding: 0; margin: 0 0 1.5rem; }
 .activity li { display: flex; gap: 0.75rem; padding: 0.4rem 0; border-bottom: 1px solid var(--line-soft); }
 .activity time { flex: none; width: 3.2rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.activity li .muted { margin-left: auto; padding-left: 1rem; font-size: 0.85em; overflow-wrap: anywhere; }

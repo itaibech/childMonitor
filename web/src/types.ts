@@ -110,7 +110,8 @@ export interface ActivityEntry {
   id: number
   at: string
   actor: string | null // null: a laptop
-  actor_name: string | null
+  actor_name: string | null // profile name at the time; its owner can change it
+  actor_email: string | null // the account email: what identifies the actor
   kind: string
   subject: string | null
   detail: Record<string, unknown> | null
@@ -122,5 +123,6 @@ export interface AdminActivityEntry {
   at: string
   home: string | null
   actor_name: string | null
+  actor_email: string | null
   kind: string
 }

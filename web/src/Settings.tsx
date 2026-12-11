@@ -380,14 +380,14 @@ function byDay<T extends { at: string }>(items: T[]): Array<[string, T[]]> {
   return [...groups.entries()]
 }
 
-function DayList<T extends { id: number; at: string }>({ items, line }: { items: T[]; line: (it: T) => string }) {
+function DayList<T extends { id: number; at: string }>({ items, line, who }: { items: T[]; line: (it: T) => string; who?: (it: T) => string | null }) {
   return (
     <>
       {byDay(items).map(([day, rows]) => (
         <section key={day}>
           <h2>{day}</h2>
           <ul className="activity">
-            {rows.map((it) => <li key={it.id}><time dateTime={it.at}>{fmtTime(it.at)}</time> {line(it)}</li>)}
+            {rows.map((it) => <li key={it.id}><time dateTime={it.at}>{fmtTime(it.at)}</time> <span>{line(it)}</span>{who?.(it) && <span className="muted">{who(it)}</span>}</li>)}
           </ul>
         </section>
       ))}
@@ -405,7 +405,7 @@ export function Activity() {
       <h1>Activity</h1>
       <p className="muted">Changes to your home, its settings and its laptops. What your children do is on their own pages.</p>
       {log.items.length === 0 && <p>Nothing here yet. Changes you make in Settings and Categories will show up here.</p>}
-      <DayList items={log.items} line={describeActivity} />
+      <DayList items={log.items} line={describeActivity} who={(a) => a.actor_email} />
       {log.more && <button className="btn btn-quiet" onClick={log.older}>Show older</button>}
     </div>
   )
@@ -419,7 +419,7 @@ function AdminFeed() {
   return (
     <section>
       <h2>Recent activity</h2>
-      <DayList items={log.items} line={(a) => `${a.home ?? 'Child Monitor'}: ${describeKind(a.kind, a.actor_name)}`} />
+      <DayList items={log.items} line={(a) => `${a.home ?? 'Child Monitor'}: ${describeKind(a.kind, a.actor_email ?? a.actor_name)}`} />
       {log.more && <button className="btn btn-quiet" onClick={log.older}>Show older</button>}
     </section>
   )

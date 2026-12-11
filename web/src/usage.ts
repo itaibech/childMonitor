@@ -249,6 +249,9 @@ export function limitUsedMs(limit: TimeLimit, apps: Array<Timed & { process: str
 
 export const limitName = (l: TimeLimit) => l.app ?? l.category ?? ''
 
+/** One site, or "3 sites and apps" for a bulk change. */
+const sites = (s: string, d: Record<string, unknown>) => (d.count == null ? s : `${String(d.count)} sites and apps`)
+
 type Sentence = (who: string, s: string, d: Record<string, unknown>) => string
 
 /** One plain sentence per kind of activity entry. */
@@ -276,8 +279,8 @@ const SENTENCES: Record<string, Sentence> = {
   category_added: (w, s) => `${w} added the category ${s}`,
   category_renamed: (w, s, d) => `${w} renamed the category ${String(d.from)} to ${s}`,
   category_removed: (w, s) => `${w} removed the category ${s}`,
-  site_categorized: (w, s, d) => `${w} put ${s} in ${String(d.category)}`,
-  site_uncategorized: (w, s, d) => `${w} took ${s} out of ${String(d.category)}`,
+  site_categorized: (w, s, d) => `${w} put ${sites(s, d)} in ${d.category == null ? 'categories' : String(d.category)}`,
+  site_uncategorized: (w, s, d) => `${w} took ${sites(s, d)} out of ${d.category == null ? 'their categories' : String(d.category)}`,
   diagnostics_sent: (w) => `${w} sent diagnostics`,
   signups_opened: (w) => `${w} opened sign-ups`,
   signups_closed: (w) => `${w} closed sign-ups`,

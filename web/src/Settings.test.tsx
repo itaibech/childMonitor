@@ -163,15 +163,15 @@ describe('All homes (super admin)', () => {
       }],
     })
     m.setSignupsOpen.mockResolvedValue(undefined)
-    m.fetchAdminActivity.mockResolvedValue([{ id: 9, at: '2026-12-11T10:00:00Z', home: 'Cohen home', actor_name: 'Dana', kind: 'child_added' }])
+    m.fetchAdminActivity.mockResolvedValue([{ id: 9, at: '2026-12-11T10:00:00Z', home: 'Cohen home', actor_name: 'Dana', actor_email: 'dana@x.test', kind: 'child_added' }])
     render(<AllHomes />)
     expect(await screen.findByText('Cohen home')).toBeTruthy()
-    expect(screen.getByText(/dana@x\.test/)).toBeTruthy()
+    expect(screen.getByText('dana@x.test')).toBeTruthy()
     expect(screen.getByText(/Desk PC/)).toBeTruthy()
     expect(screen.getByText(/2 children/)).toBeTruthy()
     fireEvent.click(screen.getByLabelText('Sign-ups open'))
     await waitFor(() => expect(m.setSignupsOpen).toHaveBeenCalledWith(true))
-    expect(await screen.findByText(/Dana added a child/)).toBeTruthy()
+    expect(await screen.findByText(/dana@x\.test added a child/)).toBeTruthy()
   })
 })
 
@@ -180,7 +180,7 @@ describe('Activity', () => {
     cleanup()
     vi.clearAllMocks()
   })
-  const entry = (id: number, at: string, kind: string, subject: string) => ({ id, at, actor: 'u', actor_name: 'Ann', kind, subject, detail: null })
+  const entry = (id: number, at: string, kind: string, subject: string) => ({ id, at, actor: 'u', actor_name: 'Ann', actor_email: 'ann@x.test', kind, subject, detail: null })
 
   it('lists changes by day, newest first, and loads older ones', async () => {
     m.fetchActivity
@@ -189,6 +189,7 @@ describe('Activity', () => {
     render(<Activity />)
     expect(await screen.findByText('Ann added Noa')).toBeTruthy()
     expect(screen.getByText('Ann added the laptop Desk PC')).toBeTruthy()
+    expect(screen.getAllByText('ann@x.test')).toHaveLength(2)
     expect(screen.getByRole('heading', { name: /11 December/ })).toBeTruthy()
     expect(screen.getByRole('heading', { name: /10 December/ })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Show older' }))

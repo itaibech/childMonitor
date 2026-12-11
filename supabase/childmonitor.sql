@@ -305,6 +305,10 @@ begin
   delete from childmonitor.web_sessions where started_at < now() - interval '90 days';
   delete from childmonitor.device_events where at < now() - interval '90 days';
   delete from childmonitor.activity where at < now() - interval '180 days';
+  delete from childmonitor.activity a using (  -- and at most 20000 per home
+    select x.id from (select id, row_number() over (partition by home_id order by id desc) n
+                        from childmonitor.activity where home_id is not null) x where x.n > 20000) old
+   where a.id = old.id;
 end $$;
 
 create or replace function childmonitor.ingest(token text, batch jsonb)
@@ -729,11 +733,12 @@ create table if not exists childmonitor.activity (
   at timestamptz not null default now(),
   home_id uuid references childmonitor.homes(id) on delete cascade, -- null: operator-level (home deleted, sign-ups)
   actor uuid,        -- the signed-in account; null for laptops
-  actor_name text,   -- kept at write time, so it survives the account
+  actor_name text,   -- kept at write time, so it survives the account (the profile name, which its owner can edit)
   kind text not null,
   subject text,      -- the child, laptop, category or site; never shown to the operator
   detail jsonb
 );
+alter table childmonitor.activity add column if not exists actor_email text; -- the account email: what identifies the actor
 create index if not exists activity_home_id on childmonitor.activity (home_id, id desc);
 alter table childmonitor.activity enable row level security;
 revoke all on childmonitor.activity from public, anon, authenticated;
@@ -747,30 +752,19 @@ declare who uuid := case when laptop then null else auth.uid() end;
 begin
   -- inside a home's own deletion its rows are going away too
   if home is not null and not exists (select 1 from childmonitor.homes where id = home) then return; end if;
-  insert into childmonitor.activity(home_id, actor, actor_name, kind, subject, detail)
-  values (home, who, (select coalesce(u.raw_user_meta_data->>'full_name', u.email::text) from auth.users u where u.id = who),
-          what, left(subj, 200), info);
+  insert into childmonitor.activity(home_id, actor, actor_name, actor_email, kind, subject, detail)
+  select home, who, left(coalesce(u.raw_user_meta_data->>'full_name', u.email::text), 60), u.email::text, what, left(subj, 200), info
+    from (select 1) one left join auth.users u on u.id = who;
 end $$;
 
 create or replace function childmonitor.member_label(member uuid) returns text
 language sql stable security definer set search_path = '' as $$
-  select coalesce(u.raw_user_meta_data->>'full_name', u.email::text) from auth.users u where u.id = member
+  select u.email::text from auth.users u where u.id = member
 $$;
 
--- A home keeps its newest 5000 entries.
-create or replace function childmonitor.trim_activity() returns trigger
-language plpgsql security definer set search_path = '' as $$
-declare h uuid; cutoff bigint;
-begin
-  for h in select distinct home_id from new_rows loop
-    select x.id into cutoff from childmonitor.activity x where x.home_id is not distinct from h order by x.id desc offset 4999 limit 1;
-    if cutoff is not null then delete from childmonitor.activity where home_id is not distinct from h and id < cutoff; end if;
-  end loop;
-  return null;
-end $$;
+-- Older versions trimmed on every insert; size is now kept in apply_retention.
 drop trigger if exists keep_newest on childmonitor.activity;
-create trigger keep_newest after insert on childmonitor.activity referencing new table as new_rows
-  for each statement execute function childmonitor.trim_activity();
+drop function if exists childmonitor.trim_activity();
 
 create or replace function childmonitor.log_homes() returns trigger
 language plpgsql security definer set search_path = '' as $$
@@ -861,17 +855,35 @@ begin
   return null;
 end $$;
 
--- A site or app put in a category or taken out. Changes that only follow a category rename or removal aren't logged.
-create or replace function childmonitor.log_sites() returns trigger
+-- A site or app put in a category or taken out; one entry per statement, so a bulk change is one entry.
+-- Changes that only follow a category rename or removal aren't logged.
+create or replace function childmonitor.log_site_batch(h uuid, what text, n bigint, one text, cat text, ncats bigint) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
+  if n = 1 then perform childmonitor.log_activity(h, what, one, jsonb_build_object('category', cat));
+  else perform childmonitor.log_activity(h, what, null, jsonb_build_object('count', n, 'category', case when ncats = 1 then cat end)); end if;
+end $$;
+
+create or replace function childmonitor.log_sites() returns trigger
+language plpgsql security definer set search_path = '' as $$
+declare r record;
+begin
   if current_setting('childmonitor.copying', true) = 'on' then return null; end if;
-  if tg_op <> 'INSERT' and not exists (select 1 from childmonitor.categories where home_id = old.home_id and name = old.category) then
-    return null; end if;
-  if tg_op = 'DELETE' then
-    perform childmonitor.log_activity(old.home_id, 'site_uncategorized', old.pattern, jsonb_build_object('category', old.category));
-  elsif tg_op = 'INSERT' or new.category is distinct from old.category then
-    perform childmonitor.log_activity(new.home_id, 'site_categorized', new.pattern, jsonb_build_object('category', new.category));
+  if tg_op = 'INSERT' then
+    for r in select home_id h, count(*) n, min(pattern) p, min(category) c, count(distinct category) nc from new_rows group by home_id loop
+      perform childmonitor.log_site_batch(r.h, 'site_categorized', r.n, r.p, r.c, r.nc); end loop;
+  elsif tg_op = 'UPDATE' then
+    for r in select n.home_id h, count(*) n, min(n.pattern) p, min(n.category) c, count(distinct n.category) nc
+               from new_rows n join old_rows o on o.home_id = n.home_id and o.kind = n.kind and o.pattern = n.pattern
+              where n.category is distinct from o.category
+                and exists (select 1 from childmonitor.categories k where k.home_id = o.home_id and k.name = o.category)
+              group by n.home_id loop
+      perform childmonitor.log_site_batch(r.h, 'site_categorized', r.n, r.p, r.c, r.nc); end loop;
+  else
+    for r in select o.home_id h, count(*) n, min(o.pattern) p, min(o.category) c, count(distinct o.category) nc from old_rows o
+              where exists (select 1 from childmonitor.categories k where k.home_id = o.home_id and k.name = o.category)
+              group by o.home_id loop
+      perform childmonitor.log_site_batch(r.h, 'site_uncategorized', r.n, r.p, r.c, r.nc); end loop;
   end if;
   return null;
 end $$;
@@ -884,7 +896,7 @@ begin
 end $$;
 
 do $$
-declare c record;
+declare c record; ev text;
 begin
   for c in select * from (values
     ('homes', 'log_homes', 'insert or delete'),
@@ -894,7 +906,6 @@ begin
     ('devices', 'log_devices', 'insert or delete or update of name, token_hash, last_seen_at, agent_version'),
     ('time_limits', 'log_limits', 'insert or delete or update of minutes, extra_minutes, extra_on'),
     ('categories', 'log_categories', 'insert or delete or update of name'),
-    ('site_categories', 'log_sites', 'insert or delete or update of category'),
     ('diagnostics', 'log_diagnostics', 'insert')) v(t, f, ev) loop
     execute format('drop trigger if exists log on childmonitor.%I', c.t);
     execute format('create trigger log after %s on childmonitor.%I for each row execute function childmonitor.%I()', c.ev, c.t, c.f);
@@ -902,18 +913,30 @@ begin
   end loop;
   revoke all on function childmonitor.log_activity(uuid, text, text, jsonb, boolean) from public, anon, authenticated;
   revoke all on function childmonitor.member_label(uuid) from public, anon, authenticated;
-  revoke all on function childmonitor.trim_activity() from public, anon, authenticated;
+  revoke all on function childmonitor.log_sites() from public, anon, authenticated;
+  revoke all on function childmonitor.log_site_batch(uuid, text, bigint, text, text, bigint) from public, anon, authenticated;
+  drop trigger if exists log on childmonitor.site_categories;
+  foreach ev in array array['insert', 'update', 'delete'] loop
+    execute format('drop trigger if exists %I on childmonitor.site_categories', 'log_' || ev);
+    execute format('create trigger %I after %s on childmonitor.site_categories referencing %s for each statement execute function childmonitor.log_sites()',
+      'log_' || ev, ev, case ev when 'insert' then 'new table as new_rows' when 'delete' then 'old table as old_rows'
+                              else 'old table as old_rows new table as new_rows' end);
+  end loop;
+  -- Laptops' connection and version are written only by ingest, the token only by create_device / reset_device_token.
+  revoke insert, update on childmonitor.devices from authenticated;
+  grant update (name, child_id) on childmonitor.devices to authenticated;
 end $$;
 
+drop function if exists childmonitor.admin_activity(bigint, int); -- its columns changed during development
 -- Super admin feed: every home's activity, without subjects or details (only a deleted home's name).
 create or replace function childmonitor.admin_activity(before bigint default null, lim int default 50)
-returns table(id bigint, at timestamptz, home text, actor_name text, kind text)
+returns table(id bigint, at timestamptz, home text, actor_name text, actor_email text, kind text)
 language plpgsql stable security definer set search_path = '' as $$
 #variable_conflict use_column
 begin
   if not public.is_admin() then raise exception 'forbidden'; end if;
   return query
-  select a.id, a.at, coalesce(h.name, case when a.kind = 'home_deleted' then a.subject end), a.actor_name, a.kind
+  select a.id, a.at, coalesce(h.name, case when a.kind = 'home_deleted' then a.subject end), a.actor_name, a.actor_email, a.kind
     from childmonitor.activity a left join childmonitor.homes h on h.id = a.home_id
    where before is null or a.id < before
    order by a.id desc

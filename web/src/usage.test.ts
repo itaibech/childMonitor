@@ -164,7 +164,7 @@ describe('home time zone', () => {
 
 describe('activity sentences', () => {
   const a = (kind: string, subject: string | null, detail: Record<string, unknown> | null = null, actor_name: string | null = 'Ann') =>
-    ({ id: 1, at: '2026-12-11T10:00:00Z', actor: null, actor_name, kind, subject, detail })
+    ({ id: 1, at: '2026-12-11T10:00:00Z', actor: null, actor_name, actor_email: null, kind, subject, detail })
 
   it('says who changed what', () => {
     expect(describeActivity(a('child_renamed', 'Noa B', { from: 'Noa' }))).toBe('Ann renamed Noa to Noa B')
@@ -172,6 +172,9 @@ describe('activity sentences', () => {
     expect(describeActivity(a('limit_extended', 'Noa · Games', { to: 20 }))).toBe('Ann gave Noa · Games 20 extra min today')
     expect(describeActivity(a('limit_extended', 'Noa · Games', { to: 0 }))).toBe("Ann took back today's extra time for Noa · Games")
     expect(describeActivity(a('site_categorized', 'roblox.com', { category: 'Games' }))).toBe('Ann put roblox.com in Games')
+    expect(describeActivity(a('site_categorized', null, { count: 3, category: 'Games' }))).toBe('Ann put 3 sites and apps in Games')
+    expect(describeActivity(a('site_categorized', null, { count: 3, category: null }))).toBe('Ann put 3 sites and apps in categories')
+    expect(describeActivity(a('site_uncategorized', null, { count: 2, category: 'Games' }))).toBe('Ann took 2 sites and apps out of Games')
   })
 
   it('tells laptop events without a person', () => {

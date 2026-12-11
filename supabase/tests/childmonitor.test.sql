@@ -1,5 +1,5 @@
 begin;
-select plan(139);
+select plan(145);
 
 -- Parents: A (home A), B (home B), C/D/E (invites). Act as one with: set local role authenticated + request.jwt.claims.
 \set UA '{"sub":"a0000000-0000-0000-0000-00000000000a","email":"a@x.test","app_metadata":{"provider":"google"}}'
@@ -339,6 +339,13 @@ select is((select count(*)::int from childmonitor.activity where kind = 'categor
 select throws_ok($$ insert into childmonitor.activity(home_id, kind) values (childmonitor.my_home(), 'x') $$, '42501', null, 'parents cannot write the log');
 select throws_ok($$ delete from childmonitor.activity $$, '42501', null, 'parents cannot delete the log');
 select throws_ok($$ update childmonitor.activity set kind = 'x' $$, '42501', null, 'parents cannot edit the log');
+select throws_ok($$ update childmonitor.devices set last_seen_at = null $$, '42501', null, 'parents cannot fake a laptop connecting');
+select throws_ok($$ update childmonitor.devices set agent_version = '9.9' $$, '42501', null, 'parents cannot fake a client update');
+select throws_ok($$ insert into childmonitor.devices(child_id, name, token_hash) values ('00000000-0000-0000-0000-000000000001', 'x', 'h') $$, '42501', null, 'parents add laptops only through create_device');
+select lives_ok($$ update childmonitor.devices set name = 'Noa laptop' where name = 'Noa laptop' $$, 'parents can still rename a laptop');
+select is((select actor_email from childmonitor.activity where kind = 'child_added' and subject = 'Noa'), 'a@x.test', 'entries keep the account email, which the parent cannot change');
+insert into childmonitor.site_categories(kind, pattern, category) values ('site', 'zzbulk1.example', 'Games'), ('site', 'zzbulk2.example', 'Games'), ('site', 'zzbulk3.example', 'Games');
+select is((select detail->>'count' from childmonitor.activity where kind = 'site_categorized' and detail->>'count' is not null), '3', 'a bulk change is one entry');
 delete from childmonitor.time_limits where id = (select id from childmonitor.time_limits where id::text not like '50000000%' limit 1); -- under the cap
 select set_config('t.act0', (select max(id)::text from childmonitor.activity), true);
 update childmonitor.children set name = 'Noa B' where id = '00000000-0000-0000-0000-000000000001';
@@ -377,12 +384,12 @@ select is((select count(*)::int from childmonitor.admin_activity((select max(id)
 set local test.admin = 'off';
 reset role;
 -- size: newest 5000 per home, 180 days
-insert into childmonitor.activity(home_id, kind) select current_setting('t.ha')::uuid, 'filler' from generate_series(1, 5100);
-select is((select count(*)::int from childmonitor.activity where home_id = current_setting('t.ha')::uuid), 5000, 'a home keeps its newest 5000 entries');
+insert into childmonitor.activity(home_id, kind) select current_setting('t.ha')::uuid, 'filler' from generate_series(1, 20100);
 insert into childmonitor.activity(home_id, kind, at) values (current_setting('t.ha')::uuid, 'ancient', now() - interval '181 days');
 update childmonitor.meta set value = now() - interval '2 hours' where key = 'retention_at';
 select childmonitor.apply_retention();
 select is((select count(*)::int from childmonitor.activity where kind = 'ancient'), 0, 'entries older than 180 days are deleted');
+select is((select count(*)::int from childmonitor.activity where home_id = current_setting('t.ha')::uuid), 20000, 'a home keeps at most its newest 20000 entries');
 
 select * from finish();
 rollback;
