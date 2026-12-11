@@ -245,7 +245,7 @@ Mac and Linux clients, each its own design).
   pattern)`. A new home gets a copy of the default categories and the built-in site/app list. Later improvements
   to the built-in list don't reach existing homes (accepted for now).
 - **Your own home:** the existing data becomes the first home, owned by itai.bechor@gmail.com. `public.is_admin()`
-  stops granting access to Child Monitor data; the operator has no special access to any home.
+  stops granting access to Child Monitor data through the tables.
 - **Windows client zip:** one zip for everyone. Only the operator (`public.is_admin()`) can upload; any member of a
   home can download it (signed URL). The client doesn't change.
 - **Diagnostics:** per home; uploaded and read only by that home's members.
@@ -279,3 +279,11 @@ Mac and Linux clients, each its own design).
     and 500 rows per upload batch.
   - *Member list:* shows each parent's Google name and email, visible only to that home's members.
   - *Laptops of a deleted home:* get "invalid token", and the client already stops uploading on that.
+- **Super admin (Itai, 2026-12-11):** Itai (`public.is_admin()`) can see every home and, from project 2, the
+  activity logs, but not what children do. A read-only "All homes" page shows, per home: name, created date,
+  time zone, parents (name, email, role), number of children and laptops, each laptop's name, service version and
+  last seen, open invites count, and the sign-up switch (which he can flip there). It never shows children's names,
+  photos, apps, sites, events, time limits, categories or diagnostics text. It is read-only: no acting as a parent,
+  no changes inside a home. Served by one security definer function `admin_overview()` that checks `is_admin()`;
+  no table policy grants him anything. Project 2's log viewer follows the same rule (account and laptop events,
+  not children's activity).
