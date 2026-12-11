@@ -218,3 +218,64 @@ extend a limit for today from the dashboard.
   time from the laptop are later.
 - **Known limits:** time counts in ~1 minute steps, so a block can land up to a minute late; a renamed exe escapes
   an app limit; needs the service update (1.2.0) on each laptop.
+
+## Change (Itai, 2026-12-11): public product, separate homes
+
+Child Monitor goes live for anyone: a stranger signs in, creates a home, adds children and installs the Windows
+client. Each home must be fully separate. This is project 1 of 5 (then activity log, release security, polish, then
+Mac and Linux clients, each its own design).
+
+- **Backend:** stays in the shared Supabase project (Itai's choice, over a dedicated project). Checked the other
+  apps' SQL in their repos: no sign-up trigger, rental matches members by Google email, the personal site only
+  allows public reads. Not checked against production. imposter's tables are already open to anon; separate issue.
+- **Sign-in:** Google only (Itai, 2026-12-11). The hidden email-and-password form on the sign-in page is removed.
+- **Homes:** `childmonitor.homes(id, name, created_by, created_at)` and `childmonitor.home_members(home_id,
+  user_id, role owner|parent, joined_at)`. One home per account for now (unique `user_id`). A signed-in account
+  with no home sees "Create your home"; the creator is `owner`.
+- **Invites:** the owner makes an invite link (random token, stored hashed, single use, expires in 7 days); the
+  other parent signs in with Google and joins as `parent`. Owner can remove a parent, revoke an invite, and delete
+  the home. Deleting the home deletes everything in it (children, laptops, activity, limits, categories).
+- **Separation rule:** every table gets `home_id` (children, categories, site_categories, diagnostics directly;
+  devices, sessions, events, device_users and time_limits through their child or device, with `home_id` stored
+  too so RLS is one indexed check). RLS on every table is `home_id = childmonitor.my_home()`, where `my_home()` is
+  a security definer lookup of the caller's membership. Every security definer function checks the caller's home
+  (create_device, reset_device_token, extend_limit, uncategorized). Laptops still reach data only through `ingest`
+  with their token; the token resolves to one device, so one home.
+- **Categories:** per home. `categories` key becomes `(home_id, name)`, `site_categories` key `(home_id, kind,
+  pattern)`. A new home gets a copy of the default categories and the built-in site/app list. Later improvements
+  to the built-in list don't reach existing homes (accepted for now).
+- **Your own home:** the existing data becomes the first home, owned by itai.bechor@gmail.com. `public.is_admin()`
+  stops granting access to Child Monitor data; the operator has no special access to any home.
+- **Windows client zip:** one zip for everyone. Only the operator (`public.is_admin()`) can upload; any member of a
+  home can download it (signed URL). The client doesn't change.
+- **Diagnostics:** per home; uploaded and read only by that home's members.
+- **Sign-up switch:** `childmonitor.meta` key `signups_open`, false by default. While false, only accounts with a
+  pending invite or an existing home get in; others see "Not open yet". The operator flips it at launch, after
+  projects 2 and 3 (terms and privacy pages are in project 3).
+- **Proof:** pgTAP tests with two homes: for each table and each function, a member of home B can't read,
+  change, or delete home A's rows, and can't create a device or limit on A's child. Plus invite expiry, reuse and
+  revoke, one home per account, delete home cascade, and the existing-data migration.
+- **Non-goals now:** more than one home per account, roles beyond owner/parent, the operator viewing a home for
+  support, billing.
+- **Builder's calls (from the builder check, Itai can override):**
+  - *Category keys:* composite foreign keys `(home_id, category)` from `site_categories` and `time_limits`;
+    `limits_for` and `uncategorized` filter by home.
+  - *No mismatched homes:* composite foreign keys `(child_id, home_id)` and `(device_id, home_id)`. `home_id`
+    defaults to `my_home()` and is never taken from the client, so a row can't point at another home's child.
+  - *Membership changes only through server functions* (`create_home`, `make_invite`, `redeem_invite`,
+    `revoke_invite`, `remove_parent`, `delete_home`, `list_members`), each granted to `authenticated` only. The
+    invite claim is one atomic update.
+  - *Invites:* the link is the credential, not tied to an email. Up to 4 parents per home. The token is kept in
+    the browser across the Google redirect. Someone who already has a home gets "You're already in a home".
+  - *Sign-up switch:* new `childmonitor.settings(key, value jsonb)` table. `create_home` enforces it; a valid
+    invite bypasses it.
+  - *Owner:* can't leave without deleting the home. Deleting the owner's account deletes the home. Ownership
+    transfer is later.
+  - *Migration:* the SQL stays re-runnable. The existing rows move to the first home in one transaction. The
+    default categories and the built-in list move into template tables that `create_home` copies.
+  - *Time zone:* `homes.timezone`, taken from the browser when the home is created (Itai's: Asia/Jerusalem).
+    It replaces the hard-coded zone in `extend_limit` and `limits_for`.
+  - *Abuse caps per home:* 10 children, 20 laptops, 200 categories, 2,000 site/app entries, 20 diagnostics,
+    and 500 rows per upload batch.
+  - *Member list:* shows each parent's Google name and email, visible only to that home's members.
+  - *Laptops of a deleted home:* get "invalid token", and the client already stops uploading on that.
