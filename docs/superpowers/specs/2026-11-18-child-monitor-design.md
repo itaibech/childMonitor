@@ -287,3 +287,14 @@ Mac and Linux clients, each its own design).
   no changes inside a home. Served by one security definer function `admin_overview()` that checks `is_admin()`;
   no table policy grants him anything. Project 2's log viewer follows the same rule (account and laptop events,
   not children's activity).
+
+## Change (Itai, 2026-12-11): activity log
+
+Itai said "just dive in", so these are the builder's calls.
+
+- **What it is:** a record of who changed what in a home, plus laptop milestones, so a parent (or Itai, running the product) can answer "who changed this limit?", "when did this laptop last update?", "who joined our home?". It never records what children do; that stays in the Child day pages.
+- **Events:** home created/deleted; parent joined/removed; invite made/revoked; child added/renamed/removed; offline schedule changed; laptop added/renamed/removed/token reset/first connected/client updated; limit added/changed/extended/removed; category added/renamed/removed; site or app put in a category or taken out; diagnostics sent; sign-ups opened/closed (operator).
+- **Written by the database**, in triggers and RPCs, so no client can skip or fake an entry. Parents can only read; nobody can edit or delete entries. The actor is the signed-in account (name kept at write time, so it survives the account going away); laptop events have no actor.
+- **Who sees it:** each home sees its own log on a new Activity page, newest first, grouped by day in the home's time zone, 50 at a time. Itai (super admin) sees a feed across homes on All homes with home, time, actor and what kind of change, but never the subject (child, laptop, app or site names) or details. The one exception is the name of a deleted home.
+- **Size:** kept 180 days, and at most 5000 entries per home (oldest dropped). Setting up a new home's default categories is not logged.
+- **Non-goals:** sign-in history (Supabase Auth keeps that), failed laptop uploads (release-security project), alerts or email.
