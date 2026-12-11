@@ -370,3 +370,5 @@ details.panel[open] summary { margin-block-end: .75rem; }
 .danger { margin-block-start: 1.25rem; }
 .danger summary { cursor: pointer; color: var(--rose); font-weight: 600; }
 .danger label { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-block: .75rem; }
+.admin-homes { list-style: none; padding: 0; display: grid; gap: 1rem; }
+.admin-homes ul { padding-inline-start: 1.1rem; margin-block: .5rem; }

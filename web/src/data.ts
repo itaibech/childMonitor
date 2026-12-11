@@ -1,5 +1,5 @@
 import { supabase } from './supabase.ts'
-import type { AppSession, Child, Device, DeviceEvent, DeviceUser, Home, Invite, Member, Offline, TimeLimit, WebSession } from './types.ts'
+import type { AdminHome, AppSession, Child, Device, DeviceEvent, DeviceUser, Home, Invite, Member, Offline, TimeLimit, WebSession } from './types.ts'
 import type { Range, SiteCategory } from './usage.ts'
 
 export interface DayData {
@@ -279,3 +279,14 @@ export async function deleteHome(): Promise<void> {
 }
 
 export const inviteLink = (token: string): string => `${location.origin}${location.pathname}#/join/${token}`
+
+/** The operator's Google account. The server decides (public.is_admin()); this only shows or hides operator screens. */
+export const OPERATOR = 'itai.bechor@gmail.com'
+
+export async function fetchAdminOverview(): Promise<{ signups_open: boolean; homes: AdminHome[] }> {
+  return ok(await supabase.rpc('admin_overview')) as { signups_open: boolean; homes: AdminHome[] }
+}
+
+export async function setSignupsOpen(open: boolean): Promise<void> {
+  check(await supabase.rpc('admin_set_signups', { open }))
+}

@@ -92,3 +92,15 @@ export interface Invite {
   id: string
   expires_at: string
 }
+
+/** Super admin overview: accounts and laptops only, never children's data. */
+export interface AdminHome {
+  id: string
+  name: string
+  created_at: string
+  timezone: string
+  children: number
+  open_invites: number
+  members: { name: string | null; email: string; role: 'owner' | 'parent' }[]
+  devices: { name: string; agent_version: string | null; last_seen_at: string | null }[]
+}

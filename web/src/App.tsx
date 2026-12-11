@@ -7,7 +7,7 @@ import * as data from './data.ts'
 import { ChildDay } from './ChildDay.tsx'
 import { Diagnose, Download } from './Download.tsx'
 import { Home } from './Home.tsx'
-import { Settings } from './Settings.tsx'
+import { AllHomes, Settings } from './Settings.tsx'
 import type { Home as HomeInfo } from './types.ts'
 
 const INVITE_KEY = 'cm.invite'
@@ -19,6 +19,7 @@ export type Route =
   | { page: 'download' }
   | { page: 'diagnose' }
   | { page: 'categories' }
+  | { page: 'admin' }
 
 export function parseRoute(hash: string): Route {
   const [path = '', query = ''] = hash.replace(/^#\/?/, '').split('?')
@@ -27,6 +28,7 @@ export function parseRoute(hash: string): Route {
   if (parts[0] === 'download') return { page: 'download' }
   if (parts[0] === 'diagnose') return { page: 'diagnose' }
   if (parts[0] === 'categories') return { page: 'categories' }
+  if (parts[0] === 'admin') return { page: 'admin' }
   if (parts[0] === 'child' && parts[1]) {
     const q = new URLSearchParams(query)
     return { page: 'child', id: parts[1], date: q.get('date'), week: q.get('view') === 'week' }
@@ -54,7 +56,7 @@ function useRoute(): Route {
   return parseRoute(hash)
 }
 
-function Nav({ page, home }: { page: Route['page']; home: HomeInfo }) {
+function Nav({ page, home, operator }: { page: Route['page']; home: HomeInfo; operator: boolean }) {
   const link = (href: string, label: string, on: boolean) => <a href={href} aria-current={on ? 'page' : undefined}>{label}</a>
   return (
     <header className="topbar">
@@ -65,6 +67,7 @@ function Nav({ page, home }: { page: Route['page']; home: HomeInfo }) {
         {link('#/categories', 'Categories', page === 'categories')}
         {link('#/settings', 'Settings', page === 'settings')}
         {link('#/diagnose', 'Diagnostics', page === 'diagnose')}
+        {operator && link('#/admin', 'All homes', page === 'admin')}
       </nav>
       <span className="home-name">{home.name}</span>
       <button className="btn btn-quiet" onClick={() => void supabase.auth.signOut()}>Sign out</button>
@@ -77,6 +80,7 @@ function Page({ route }: { route: Route }) {
   if (route.page === 'download') return <Download />
   if (route.page === 'diagnose') return <Diagnose />
   if (route.page === 'categories') return <Categories />
+  if (route.page === 'admin') return <AllHomes />
   if (route.page === 'child') return <ChildDay id={route.id} date={route.date} week={route.week} />
   return <Home />
 }
@@ -152,14 +156,16 @@ function keepInvite(): void {
   history.replaceState(null, '', location.pathname + location.search + '#/')
 }
 
-function Signed() {
+function Signed({ email }: { email: string | undefined }) {
   const route = useRoute()
   const { home, notice, reload } = useHome()
+  const operator = email === data.OPERATOR
   if (home === undefined) return null
+  if (operator && route.page === 'admin' && !home) return <main className="shell"><AllHomes /></main>
   if (!home) return <CreateHome onDone={reload} notice={notice} />
   return (
     <>
-      <Nav page={route.page} home={home} />
+      <Nav page={route.page} home={home} operator={operator} />
       <main className="shell"><Page route={route} /></main>
     </>
   )
@@ -169,5 +175,5 @@ export function App() {
   useState(keepInvite)
   const session = useSession()
   if (session === undefined) return null
-  return session ? <Signed /> : <SignIn />
+  return session ? <Signed email={session.user.email} /> : <SignIn />
 }

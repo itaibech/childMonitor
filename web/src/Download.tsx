@@ -256,11 +256,9 @@ function Faq() {
 }
 
 // Only the operator uploads new client builds (the storage policy enforces it; this just hides the box).
-const OPERATOR = 'itai.bechor@gmail.com'
-
 function useIsOperator(): boolean {
   const [yes, setYes] = useState(false)
-  useEffect(() => { supabase.auth.getSession().then(({ data: d }) => setYes(d.session?.user.email === OPERATOR)) }, [])
+  useEffect(() => { supabase.auth.getSession().then(({ data: d }) => setYes(d.session?.user.email === data.OPERATOR)) }, [])
   return yes
 }
 

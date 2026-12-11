@@ -1,5 +1,5 @@
 begin;
-select plan(98);
+select plan(108);
 
 -- Parents: A (home A), B (home B), C/D/E (invites). Act as one with: set local role authenticated + request.jwt.claims.
 \set UA '{"sub":"a0000000-0000-0000-0000-00000000000a","email":"a@x.test","app_metadata":{"provider":"google"}}'
@@ -249,6 +249,24 @@ select is((select count(*)::int from childmonitor.diagnostics), 20, 'a home keep
 select is((select string_agg(name, ',') from storage.objects where bucket_id = 'childmonitor-client'), 'ChildMonitor.zip', 'a parent can download the client zip only');
 select set_config('request.jwt.claims', :'UC', true);
 select is((select count(*)::int from storage.objects where bucket_id = 'childmonitor-client'), 0, 'someone with no home cannot download the client');
+reset role;
+
+-- ===== Super admin overview (Task 6): every home, no children's data =====
+set local role authenticated;
+select set_config('request.jwt.claims', :'UB', true);
+select throws_ok($$ select childmonitor.admin_overview() $$, 'forbidden');
+select throws_ok($$ select childmonitor.admin_set_signups(false) $$, 'forbidden');
+select set_config('request.jwt.claims', :'UE', true);
+set local test.admin = 'on';
+select is((select count(*)::int from jsonb_array_elements(childmonitor.admin_overview()->'homes') h where h->>'name' in ('Ann home', 'Ben home')), 2, 'super admin sees every home');
+select is((select h->>'children' from jsonb_array_elements(childmonitor.admin_overview()->'homes') h where h->>'name' = 'Ann home'), '10', 'children are counted, not listed');
+select is((select h->'members'->0->>'email' from jsonb_array_elements(childmonitor.admin_overview()->'homes') h where h->>'name' = 'Ann home'), 'a@x.test', 'super admin sees the parents');
+select is((select h->'devices'->0->>'name' from jsonb_array_elements(childmonitor.admin_overview()->'homes') h where h->>'name' = 'Ann home'), 'Noa laptop', 'super admin sees laptop names');
+select ok(childmonitor.admin_overview()::text !~ '(Noa"|Dan|a\.exe|youtube|robloxplayerbeta|report)', 'no child names, apps, sites, limits or diagnostics');
+select is((select count(*)::int from childmonitor.children) + (select count(*)::int from childmonitor.app_sessions), 0, 'super admin cannot read the tables');
+select lives_ok($$ select childmonitor.admin_set_signups(false) $$, 'super admin can close sign-ups');
+select is(childmonitor.admin_overview()->'signups_open', 'false'::jsonb, 'overview shows the sign-up switch');
+set local test.admin = 'off';
 reset role;
 
 -- ===== Invites and members =====

@@ -667,3 +667,36 @@ revoke all on function childmonitor.trim_diagnostics() from public, anon, authen
 drop trigger if exists keep_newest on childmonitor.diagnostics;
 create trigger keep_newest after insert on childmonitor.diagnostics referencing new table as new_rows
   for each statement execute function childmonitor.trim_diagnostics();
+
+-- Super admin (the operator, public.is_admin()): every home's accounts and laptops, never children's data.
+-- Read-only; no table policy grants the operator anything.
+create or replace function childmonitor.admin_overview() returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not public.is_admin() then raise exception 'forbidden'; end if;
+  return jsonb_build_object(
+    'signups_open', coalesce((select value from childmonitor.settings where key = 'signups_open'), 'false'::jsonb),
+    'homes', coalesce((select jsonb_agg(jsonb_build_object(
+      'id', h.id, 'name', h.name, 'created_at', h.created_at, 'timezone', h.timezone,
+      'children', (select count(*) from childmonitor.children c where c.home_id = h.id),
+      'open_invites', (select count(*) from childmonitor.invites i where i.home_id = h.id and i.used_at is null and i.expires_at > now()),
+      'members', coalesce((select jsonb_agg(jsonb_build_object('name', u.raw_user_meta_data->>'full_name', 'email', u.email, 'role', m.role)
+                                            order by m.joined_at)
+                             from childmonitor.home_members m join auth.users u on u.id = m.user_id where m.home_id = h.id), '[]'::jsonb),
+      'devices', coalesce((select jsonb_agg(jsonb_build_object('name', d.name, 'agent_version', d.agent_version, 'last_seen_at', d.last_seen_at)
+                                            order by d.name)
+                             from childmonitor.devices d where d.home_id = h.id), '[]'::jsonb))
+      order by h.created_at) from childmonitor.homes h), '[]'::jsonb));
+end $$;
+
+create or replace function childmonitor.admin_set_signups(open boolean) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.is_admin() then raise exception 'forbidden'; end if;
+  insert into childmonitor.settings(key, value) values ('signups_open', to_jsonb(open))
+  on conflict (key) do update set value = excluded.value;
+end $$;
+revoke all on function childmonitor.admin_overview() from public, anon;
+revoke all on function childmonitor.admin_set_signups(boolean) from public, anon;
+grant execute on function childmonitor.admin_overview() to authenticated;
+grant execute on function childmonitor.admin_set_signups(boolean) to authenticated;

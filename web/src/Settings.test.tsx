@@ -27,10 +27,12 @@ const m = vi.hoisted(() => ({
   revokeInvite: vi.fn(),
   deleteHome: vi.fn(),
   inviteLink: (t: string) => `https://x.test/#/join/${t}`,
+  fetchAdminOverview: vi.fn(),
+  setSignupsOpen: vi.fn(),
 }))
 vi.mock('./data.ts', () => m)
 
-import { Settings } from './Settings.tsx'
+import { AllHomes, Settings } from './Settings.tsx'
 
 const device = { id: 'dev1', child_id: 'c1', name: 'Kitchen', created_at: '2026-11-01T00:00:00Z', last_seen_at: null, agent_version: null }
 
@@ -139,5 +141,31 @@ describe('Settings', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Invite a parent' }))
     expect(await screen.findByText('https://x.test/#/join/ab12')).toBeTruthy()
     expect(screen.getByText(/works once, for 7 days/i)).toBeTruthy()
+  })
+})
+
+describe('All homes (super admin)', () => {
+  afterEach(() => {
+    cleanup()
+    vi.clearAllMocks()
+  })
+
+  it('lists each home with parents and laptops, and flips sign-ups', async () => {
+    m.fetchAdminOverview.mockResolvedValue({
+      signups_open: false,
+      homes: [{
+        id: 'h1', name: 'Cohen home', created_at: '2026-12-01T00:00:00Z', timezone: 'Asia/Jerusalem', children: 2, open_invites: 1,
+        members: [{ name: 'Dana', email: 'dana@x.test', role: 'owner' }],
+        devices: [{ name: 'Desk PC', agent_version: '1.2.0 (2026-11-20)', last_seen_at: null }],
+      }],
+    })
+    m.setSignupsOpen.mockResolvedValue(undefined)
+    render(<AllHomes />)
+    expect(await screen.findByText('Cohen home')).toBeTruthy()
+    expect(screen.getByText(/dana@x\.test/)).toBeTruthy()
+    expect(screen.getByText(/Desk PC/)).toBeTruthy()
+    expect(screen.getByText(/2 children/)).toBeTruthy()
+    fireEvent.click(screen.getByLabelText('Sign-ups open'))
+    await waitFor(() => expect(m.setSignupsOpen).toHaveBeenCalledWith(true))
   })
 })

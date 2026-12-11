@@ -6,7 +6,7 @@ import { CategorySettings } from './Categories.tsx'
 import { Command } from './Download.tsx'
 import { isOutdated, LATEST } from './health.ts'
 import { LimitsSection } from './Limits.tsx'
-import type { Child, Device, DeviceUser, Home, Offline } from './types.ts'
+import type { AdminHome, Child, Device, DeviceUser, Home, Offline } from './types.ts'
 
 function useAsync<T>(fn: () => Promise<T>): { value: T | null; error: string | null; reload: () => void } {
   const [value, setValue] = useState<T | null>(null)
@@ -312,6 +312,42 @@ export function Settings() {
       <ul className="devices">
         {devs.value.map((d) => <DeviceRow key={d.id} device={d} childName={nameOf(d.child_id)} onChange={devs.reload} />)}
       </ul>
+    </div>
+  )
+}
+
+const day = (d: string | null) => (d ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : 'never')
+
+function AdminHomeCard({ h }: { h: AdminHome }) {
+  return (
+    <li className="panel">
+      <h3>{h.name}</h3>
+      <p className="muted">Created {day(h.created_at)} · {h.timezone} · {h.children} children · {h.open_invites} open invites</p>
+      <ul>
+        {h.members.map((m) => <li key={m.email}>{m.name ?? m.email} <span className="muted">{m.email}</span> <span className="badge">{m.role}</span></li>)}
+      </ul>
+      <ul>
+        {h.devices.map((d) => <li key={d.name}>{d.name} <span className="muted">service {d.agent_version ?? 'unknown'}, last seen {day(d.last_seen_at)}</span></li>)}
+      </ul>
+    </li>
+  )
+}
+
+/** Super admin: every home's accounts and laptops, read-only. Children's data is never sent here. */
+export function AllHomes() {
+  const view = useAsync(data.fetchAdminOverview)
+  const [error, setError] = useState('')
+  const flip = (open: boolean) => { setError(''); data.setSignupsOpen(open).then(view.reload, (e: unknown) => setError(errText(e))) }
+  if (view.error) return <p role="alert">Could not load: {view.error}</p>
+  if (!view.value) return <p className="muted">Loading…</p>
+  return (
+    <div className="page">
+      <h1>All homes</h1>
+      <p className="muted">Accounts and laptops only. Children's names, activity, limits and diagnostics stay private to each home.</p>
+      <label className="row"><input type="checkbox" {...SWITCH} checked={view.value.signups_open} onChange={(e) => flip(e.target.checked)} /> Sign-ups open</label>
+      {error && <p role="alert">{error}</p>}
+      <p>{view.value.homes.length} homes</p>
+      <ul className="admin-homes">{view.value.homes.map((h) => <AdminHomeCard key={h.id} h={h} />)}</ul>
     </div>
   )
 }
