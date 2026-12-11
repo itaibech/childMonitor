@@ -5,7 +5,7 @@ import type { DayData } from './data.ts'
 import { deviceStatus } from './health.ts'
 import type { DeviceStatus } from './health.ts'
 import type { Child, Device, DeviceEvent } from './types.ts'
-import { addDays, byHour, clip, dailyMs, dayRange, fmtDuration, fmtTime, lateMs, screenTimeMs, spanRange, todayJerusalem, topBy, weekDates } from './usage.ts'
+import { addDays, byHour, clip, dailyMs, dayRange, fmtDuration, fmtTime, fmtLongDay, lateMs, screenTimeMs, spanRange, todayHome, topBy, weekDates } from './usage.ts'
 import { Avatar, Columns, DayClock, HomeArt, Skeleton } from './art.tsx'
 
 interface HomeData {
@@ -19,7 +19,7 @@ async function load(): Promise<HomeData> {
   const [children, devices] = await Promise.all([fetchChildren(), fetchDevices()])
   const ids = devices.map((d) => d.id)
   // Today plus the 7 days before it: the mini chart, the average and last night's late use.
-  const today = todayJerusalem()
+  const today = todayHome()
   const [day, last] = await Promise.all([fetchDay(ids, spanRange(addDays(today, -7), today)), fetchLastEvents(ids)])
   return { children, devices, day, last }
 }
@@ -35,8 +35,8 @@ function lastSeen(devs: Device[]): string {
   const seen = devs.map((d) => d.last_seen_at).filter((s): s is string => s !== null).sort()
   const latest = seen[seen.length - 1]
   if (!latest) return 'never'
-  const date = todayJerusalem(new Date(latest))
-  return date === todayJerusalem() ? fmtTime(latest) : `${date} ${fmtTime(latest)}`
+  const date = todayHome(new Date(latest))
+  return date === todayHome() ? fmtTime(latest) : `${date} ${fmtTime(latest)}`
 }
 
 const STATUS: Record<DeviceStatus | 'none', string> = {
@@ -65,7 +65,7 @@ function TopList({ title, items }: { title: string; items: Array<{ key: string; 
 }
 
 function Trend({ apps, color }: { apps: DayData['apps']; color: string }) {
-  const today = todayJerusalem()
+  const today = todayHome()
   const days = dailyMs(apps, weekDates(today))
   const avg = dailyMs(apps, weekDates(addDays(today, -1))).reduce((s, d) => s + d, 0) / 7
   const text = avg < 60_000 ? 'Last 7 days' : `Usually ${fmtDuration(avg)} a day`
@@ -81,7 +81,7 @@ function Trend({ apps, color }: { apps: DayData['apps']; color: string }) {
 function ChildCard({ child, data }: { child: Child; data: HomeData }) {
   const devs = data.devices.filter((d) => d.child_id === child.id)
   const ids = new Set(devs.map((d) => d.id))
-  const range = dayRange(todayJerusalem())
+  const range = dayRange(todayHome())
   const apps = data.day.apps.filter((a) => ids.has(a.device_id))
   const web = data.day.web.filter((w) => ids.has(w.device_id))
   const status = childStatus(devs, data.last)
@@ -114,7 +114,7 @@ interface Alert {
 
 /** Things worth a parent's attention today, most urgent first. */
 function alerts(data: HomeData): Alert[] {
-  const today = todayJerusalem()
+  const today = todayHome()
   const out: Alert[] = []
   for (const c of data.children) {
     const devs = data.devices.filter((d) => d.child_id === c.id)
@@ -149,7 +149,6 @@ function Empty() {
   )
 }
 
-const TODAY = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', weekday: 'long', day: 'numeric', month: 'long' })
 
 export function Home() {
   const [data, setData] = useState<HomeData | null>(null)
@@ -167,7 +166,7 @@ export function Home() {
   if (data.children.length === 0) return <Empty />
   return (
     <div className="page">
-      <h1>Today <span className="date">{TODAY.format(new Date())}</span></h1>
+      <h1>Today <span className="date">{fmtLongDay(new Date())}</span></h1>
       <Alerts items={alerts(data)} />
       <ul className="kid-grid">{data.children.map((c) => <ChildCard key={c.id} child={c} data={data} />)}</ul>
     </div>

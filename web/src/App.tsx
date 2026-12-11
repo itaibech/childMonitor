@@ -4,6 +4,7 @@ import { supabase } from './supabase.ts'
 import { HomeArt, Logo } from './art.tsx'
 import { Categories } from './Categories.tsx'
 import * as data from './data.ts'
+import { setHomeTimeZone } from './usage.ts'
 import { ChildDay } from './ChildDay.tsx'
 import { Diagnose, Download } from './Download.tsx'
 import { Home } from './Home.tsx'
@@ -139,10 +140,11 @@ function useHome(): { home: HomeInfo | null | undefined; notice: string; reload:
   const reload = useCallback(() => {
     data.fetchMyHome().then(async (h) => {
       const token = localStorage.getItem(INVITE_KEY)
+      localStorage.removeItem(INVITE_KEY) // used at most once, and never left for the next account on this browser
+      if (h && token) setNotice("You're already in a home, so the invite link wasn't used.")
       if (h || !token) return h
-      localStorage.removeItem(INVITE_KEY)
       return data.redeemInvite(token).then(() => data.fetchMyHome(), (e: unknown) => { setNotice(`Couldn't join: ${friendly(e)}`); return null })
-    }).then(setHome, (e: unknown) => { setNotice(friendly(e)); setHome(null) })
+    }).then((h) => { if (h) setHomeTimeZone(h.timezone); setHome(h) }, (e: unknown) => { setNotice(friendly(e)); setHome(null) })
   }, [])
   useEffect(reload, [reload])
   return { home, notice, reload }
@@ -166,7 +168,7 @@ function Signed({ email }: { email: string | undefined }) {
   return (
     <>
       <Nav page={route.page} home={home} operator={operator} />
-      <main className="shell"><Page route={route} /></main>
+      <main className="shell">{notice && <p className="note" role="status">{notice}</p>}<Page route={route} /></main>
     </>
   )
 }

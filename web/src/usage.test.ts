@@ -148,3 +148,16 @@ describe('time limits', () => {
     expect(allowedMinutes(base, '2026-11-21')).toBe(60)
   })
 })
+
+describe('home time zone', () => {
+  it('today and clock times follow the home time zone', async () => {
+    const u = await import('./usage.ts')
+    const t = new Date('2026-12-11T23:30:00Z') // 01:30 on the 12th in Jerusalem, 18:30 on the 11th in New York
+    expect(u.todayHome(t)).toBe('2026-12-12')
+    u.setHomeTimeZone('America/New_York')
+    expect(u.todayHome(t)).toBe('2026-12-11')
+    expect(u.fmtTime(t)).toBe('18:30')
+    expect(u.dayRange('2026-12-11').start.toISOString()).toBe('2026-12-11T05:00:00.000Z')
+    u.setHomeTimeZone('Asia/Jerusalem')
+  })
+})

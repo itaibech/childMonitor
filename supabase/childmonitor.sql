@@ -1,3 +1,6 @@
+-- One transaction: if anything fails (e.g. the migration below), nothing changes and laptops keep uploading.
+begin;
+
 -- Function bodies may name columns the one-time migration below adds, so check them at call time.
 set check_function_bodies = off;
 set search_path to childmonitor, public;
@@ -72,7 +75,7 @@ create or replace function childmonitor.make_invite() returns text
 language plpgsql security definer set search_path = '' as $$
 declare h uuid := childmonitor.my_home(); tok text := encode(extensions.gen_random_bytes(32), 'hex');
 begin
-  if h is null then raise exception 'forbidden'; end if;
+  if childmonitor.my_role() is distinct from 'owner' then raise exception 'forbidden'; end if;
   perform 1 from childmonitor.homes where id = h for update; -- one cap check at a time per home
   if (select count(*) from childmonitor.home_members where home_id = h)
    + (select count(*) from childmonitor.invites where home_id = h and used_at is null and expires_at > now()) >= 4
@@ -648,7 +651,7 @@ revoke all on function childmonitor.enforce_cap() from public, anon, authenticat
 do $$
 declare c record;
 begin
-  for c in select * from (values ('children', 10), ('devices', 20), ('categories', 200), ('site_categories', 2000)) v(t, n) loop
+  for c in select * from (values ('children', 10), ('devices', 20), ('categories', 200), ('site_categories', 2000), ('time_limits', 200)) v(t, n) loop
     execute format('drop trigger if exists cap on childmonitor.%I', c.t);
     execute format('create trigger cap before insert on childmonitor.%I for each row execute function childmonitor.enforce_cap(%s)', c.t, c.n);
   end loop;
@@ -700,3 +703,19 @@ revoke all on function childmonitor.admin_overview() from public, anon;
 revoke all on function childmonitor.admin_set_signups(boolean) from public, anon;
 grant execute on function childmonitor.admin_overview() to authenticated;
 grant execute on function childmonitor.admin_set_signups(boolean) to authenticated;
+
+-- Short text only, so one home can't fill the shared database with long values.
+do $$
+declare c record;
+begin
+  for c in select * from (values
+    ('children', 'children_name_len', 'length(name) <= 40'),
+    ('children', 'children_offline_size', 'offline is null or length(offline::text) <= 1000'),
+    ('devices', 'devices_name_len', 'length(name) <= 60'),
+    ('categories', 'categories_color_len', 'length(color) <= 20')) v(t, n, expr) loop
+    execute format('alter table childmonitor.%I drop constraint if exists %I', c.t, c.n);
+    execute format('alter table childmonitor.%I add constraint %I check (%s)', c.t, c.n, c.expr);
+  end loop;
+end $$;
+
+commit;

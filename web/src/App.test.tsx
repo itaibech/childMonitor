@@ -91,4 +91,14 @@ describe('App auth gate', () => {
     expect(redeemInvite).toHaveBeenCalledWith('tok')
     expect(localStorage.getItem('cm.invite')).toBeNull()
   })
+
+  it('drops a kept invite when the account already has a home', async () => {
+    localStorage.setItem('cm.invite', 'tok')
+    signedIn()
+    fetchMyHome.mockResolvedValue({ id: 'h', name: 'Our home', timezone: 'UTC', role: 'owner' })
+    render(<App />)
+    expect(await screen.findByText(/already in a home/)).toBeTruthy()
+    expect(redeemInvite).not.toHaveBeenCalled()
+    expect(localStorage.getItem('cm.invite')).toBeNull()
+  })
 })

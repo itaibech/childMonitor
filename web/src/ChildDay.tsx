@@ -7,7 +7,7 @@ import type { DayData } from './data.ts'
 import type { Child, DeviceEvent, TimeLimit } from './types.ts'
 import {
   addDays, byCategory, byHour, clip, dailyMs, dayFacts, dayRange, fmtDuration, fmtTime, limitUsedMs, makeCategorizer, screenTimeMs, spanRange,
-  todayJerusalem, topBy, UNCATEGORIZED, validDate, weekDates, WEB_UNKNOWN,
+  todayHome, topBy, UNCATEGORIZED, validDate, weekDates, WEB_UNKNOWN,
 } from './usage.ts'
 import type { Categorizer, Range } from './usage.ts'
 
@@ -176,7 +176,7 @@ function Limits({ initial, data, date }: { initial: TimeLimit[]; data: DayData; 
   const [limits, setLimits] = useState(initial)
   const { cat } = useContext(CatsContext)
   const reload = () => { fetchTimeLimits().then((all) => setLimits(all.filter((l) => l.child_id === initial[0]?.child_id)), () => {}) }
-  if (date !== todayJerusalem()) return null
+  if (date !== todayHome()) return null
   return <TodayLimits limits={limits} today={date} onChange={reload} used={(l) => limitUsedMs(l, data.apps, dayRange(date), cat)} />
 }
 
@@ -257,7 +257,7 @@ function Header({ child, data, date, week }: { child: Child; data: DayData; date
 
 function Controls(p: { id: string; date: string; week: boolean; user: string; users: string[]; onUser: (u: string) => void }) {
   const step = p.week ? 7 : 1
-  const today = todayJerusalem()
+  const today = todayHome()
   const next = addDays(p.date, step)
   return (
     <div className="controls">

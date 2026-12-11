@@ -1,5 +1,5 @@
 begin;
-select plan(108);
+select plan(115);
 
 -- Parents: A (home A), B (home B), C/D/E (invites). Act as one with: set local role authenticated + request.jwt.claims.
 \set UA '{"sub":"a0000000-0000-0000-0000-00000000000a","email":"a@x.test","app_metadata":{"provider":"google"}}'
@@ -251,6 +251,17 @@ select set_config('request.jwt.claims', :'UC', true);
 select is((select count(*)::int from storage.objects where bucket_id = 'childmonitor-client'), 0, 'someone with no home cannot download the client');
 reset role;
 
+-- Final review: more caps against filling the shared database
+set local role authenticated;
+select set_config('request.jwt.claims', :'UA', true);
+select lives_ok($$ insert into childmonitor.time_limits(child_id, app, minutes) select '00000000-0000-0000-0000-000000000001', 'x' || i || '.exe', 10 from generate_series(1, 198) i $$, 'a home can have 200 time limits');
+select throws_ok($$ insert into childmonitor.time_limits(child_id, app, minutes) values ('00000000-0000-0000-0000-000000000001', 'one-more.exe', 10) $$, 'limit reached: time_limits');
+select throws_ok($$ update childmonitor.children set name = repeat('n', 41) where id = '00000000-0000-0000-0000-000000000001' $$, '23514', null, 'child names are short');
+select throws_ok($$ update childmonitor.devices set name = repeat('n', 61) $$, '23514', null, 'laptop names are short');
+select throws_ok($$ update childmonitor.categories set color = repeat('c', 21) where name = 'School' $$, '23514', null, 'colors are short');
+select throws_ok($$ update childmonitor.children set offline = jsonb_build_object('x', repeat('o', 2000)) $$, '23514', null, 'offline settings are small');
+reset role;
+
 -- ===== Super admin overview (Task 6): every home, no children's data =====
 set local role authenticated;
 select set_config('request.jwt.claims', :'UB', true);
@@ -279,6 +290,7 @@ select is((select role from childmonitor.my_home_info()), 'parent', 'invited par
 select is((select count(*)::int from childmonitor.children), 10, 'invited parent sees the home''s children');
 select throws_ok($$ select childmonitor.remove_parent('a0000000-0000-0000-0000-00000000000a') $$, 'forbidden');
 select throws_ok($$ select childmonitor.delete_home() $$, 'forbidden');
+select throws_ok($$ select childmonitor.make_invite() $$, 'forbidden', 'only the owner makes invites');
 select set_config('request.jwt.claims', :'UB', true);
 select throws_ok(format('select childmonitor.redeem_invite(%L)', current_setting('t.inv')), 'already in a home');
 select set_config('request.jwt.claims', :'UD', true);

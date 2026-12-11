@@ -1,6 +1,5 @@
 import type { TimeLimit } from './types.ts'
 
-const TZ = 'Asia/Jerusalem'
 const HOUR_MS = 3_600_000
 const MIN_MS = 60_000
 
@@ -14,18 +13,26 @@ interface Timed {
   ended_at: string
 }
 
-const fmt = new Intl.DateTimeFormat('en-US', {
-  timeZone: TZ,
-  hourCycle: 'h23',
-  year: 'numeric',
-  month: 'numeric',
-  day: 'numeric',
-  hour: 'numeric',
-  minute: 'numeric',
-  second: 'numeric',
-})
+// The home's time zone decides days and clock times (set from the home on sign-in; the server uses the same zone).
+let fmt: Intl.DateTimeFormat
+let timeFmt: Intl.DateTimeFormat
+let dateFmt: Intl.DateTimeFormat
+let todayFmt: Intl.DateTimeFormat
 
-/** Jerusalem UTC offset (ms) at the given instant. */
+export function setHomeTimeZone(tz: string): void {
+  fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
+  })
+  timeFmt = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+  dateFmt = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' })
+  todayFmt = new Intl.DateTimeFormat('en-GB', { timeZone: tz, weekday: 'long', day: 'numeric', month: 'long' })
+}
+setHomeTimeZone('Asia/Jerusalem')
+
+/** "Thursday 11 December" in the home's time zone. */
+export const fmtLongDay = (t: Date): string => todayFmt.format(t)
+
+/** Home time zone UTC offset (ms) at the given instant. */
 function offsetMs(t: number): number {
   const p: Record<string, number> = {}
   for (const part of fmt.formatToParts(new Date(t))) {
@@ -35,7 +42,7 @@ function offsetMs(t: number): number {
   return asUtc - Math.floor(t / 1000) * 1000
 }
 
-/** UTC instant of Jerusalem local midnight for a Y-M-D. */
+/** UTC instant of local midnight (home time zone) for a Y-M-D. */
 function localMidnight(y: number, m: number, d: number): number {
   const wall = Date.UTC(y, m - 1, d)
   let t = wall - offsetMs(wall)
@@ -108,26 +115,23 @@ export function topBy<T>(
   return [...totals.entries()].map(([k, ms]) => ({ key: k, ms })).sort((a, b) => b.ms - a.ms)
 }
 
-const timeFmt = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-const dateFmt = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' })
-
-/** HH:MM in Asia/Jerusalem. */
+/** HH:MM in the home's time zone. */
 export function fmtTime(t: Date | string | number): string {
   return timeFmt.format(new Date(t))
 }
 
-export function todayJerusalem(now: Date = new Date()): string {
+export function todayHome(now: Date = new Date()): string {
   return dateFmt.format(now)
 }
 
-/** The date if it is a real YYYY-MM-DD, else today in Jerusalem. */
+/** The date if it is a real YYYY-MM-DD, else today in the home's time zone. */
 export function validDate(date: string | null): string {
   if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
     const [y, m, d] = date.split('-').map(Number)
     const check = new Date(Date.UTC(y, m - 1, d))
     if (check.getUTCFullYear() === y && check.getUTCMonth() === m - 1 && check.getUTCDate() === d) return date
   }
-  return todayJerusalem()
+  return todayHome()
 }
 
 export function fmtDuration(ms: number): string {
@@ -167,7 +171,7 @@ export function dayFacts(rows: Timed[], range: Range): { first: number | null; l
   return { first: runs[0]?.[0] ?? null, last: runs[runs.length - 1]?.[1] ?? null, longestMs }
 }
 
-/** Use between 22:00 on date and 05:00 the next morning (Jerusalem). */
+/** Use between 22:00 on date and 05:00 the next morning (home time zone). */
 export function lateMs(rows: Timed[], date: string): number {
   const start = dayRange(date).start.getTime() + 22 * HOUR_MS
   const end = dayRange(addDays(date, 1)).start.getTime() + 5 * HOUR_MS
