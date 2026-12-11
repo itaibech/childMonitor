@@ -8,7 +8,7 @@ import { setHomeTimeZone } from './usage.ts'
 import { ChildDay } from './ChildDay.tsx'
 import { Diagnose, Download } from './Download.tsx'
 import { Home } from './Home.tsx'
-import { AllHomes, Settings } from './Settings.tsx'
+import { Activity, AllHomes, Settings } from './Settings.tsx'
 import type { Home as HomeInfo } from './types.ts'
 
 const INVITE_KEY = 'cm.invite'
@@ -21,6 +21,7 @@ export type Route =
   | { page: 'diagnose' }
   | { page: 'categories' }
   | { page: 'admin' }
+  | { page: 'activity' }
 
 export function parseRoute(hash: string): Route {
   const [path = '', query = ''] = hash.replace(/^#\/?/, '').split('?')
@@ -30,6 +31,7 @@ export function parseRoute(hash: string): Route {
   if (parts[0] === 'diagnose') return { page: 'diagnose' }
   if (parts[0] === 'categories') return { page: 'categories' }
   if (parts[0] === 'admin') return { page: 'admin' }
+  if (parts[0] === 'activity') return { page: 'activity' }
   if (parts[0] === 'child' && parts[1]) {
     const q = new URLSearchParams(query)
     return { page: 'child', id: parts[1], date: q.get('date'), week: q.get('view') === 'week' }
@@ -67,6 +69,7 @@ function Nav({ page, home, operator }: { page: Route['page']; home: HomeInfo; op
         {link('#/download', 'Install', page === 'download')}
         {link('#/categories', 'Categories', page === 'categories')}
         {link('#/settings', 'Settings', page === 'settings')}
+        {link('#/activity', 'Activity', page === 'activity')}
         {link('#/diagnose', 'Diagnostics', page === 'diagnose')}
         {operator && link('#/admin', 'All homes', page === 'admin')}
       </nav>
@@ -82,6 +85,7 @@ function Page({ route }: { route: Route }) {
   if (route.page === 'diagnose') return <Diagnose />
   if (route.page === 'categories') return <Categories />
   if (route.page === 'admin') return <AllHomes />
+  if (route.page === 'activity') return <Activity />
   if (route.page === 'child') return <ChildDay id={route.id} date={route.date} week={route.week} />
   return <Home />
 }

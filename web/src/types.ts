@@ -104,3 +104,23 @@ export interface AdminHome {
   members: { name: string | null; email: string; role: 'owner' | 'parent' }[]
   devices: { name: string; agent_version: string | null; last_seen_at: string | null }[]
 }
+
+/** One entry in a home's activity log (who changed what; never what children do). */
+export interface ActivityEntry {
+  id: number
+  at: string
+  actor: string | null // null: a laptop
+  actor_name: string | null
+  kind: string
+  subject: string | null
+  detail: Record<string, unknown> | null
+}
+
+/** The operator's view of an entry: no subject or details. */
+export interface AdminActivityEntry {
+  id: number
+  at: string
+  home: string | null
+  actor_name: string | null
+  kind: string
+}

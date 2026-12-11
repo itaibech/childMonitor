@@ -29,10 +29,13 @@ const m = vi.hoisted(() => ({
   inviteLink: (t: string) => `https://x.test/#/join/${t}`,
   fetchAdminOverview: vi.fn(),
   setSignupsOpen: vi.fn(),
+  fetchActivity: vi.fn(),
+  fetchAdminActivity: vi.fn(),
+  ACTIVITY_PAGE: 2,
 }))
 vi.mock('./data.ts', () => m)
 
-import { AllHomes, Settings } from './Settings.tsx'
+import { Activity, AllHomes, Settings } from './Settings.tsx'
 
 const device = { id: 'dev1', child_id: 'c1', name: 'Kitchen', created_at: '2026-11-01T00:00:00Z', last_seen_at: null, agent_version: null }
 
@@ -160,6 +163,7 @@ describe('All homes (super admin)', () => {
       }],
     })
     m.setSignupsOpen.mockResolvedValue(undefined)
+    m.fetchAdminActivity.mockResolvedValue([{ id: 9, at: '2026-12-11T10:00:00Z', home: 'Cohen home', actor_name: 'Dana', kind: 'child_added' }])
     render(<AllHomes />)
     expect(await screen.findByText('Cohen home')).toBeTruthy()
     expect(screen.getByText(/dana@x\.test/)).toBeTruthy()
@@ -167,5 +171,35 @@ describe('All homes (super admin)', () => {
     expect(screen.getByText(/2 children/)).toBeTruthy()
     fireEvent.click(screen.getByLabelText('Sign-ups open'))
     await waitFor(() => expect(m.setSignupsOpen).toHaveBeenCalledWith(true))
+    expect(await screen.findByText(/Dana added a child/)).toBeTruthy()
+  })
+})
+
+describe('Activity', () => {
+  afterEach(() => {
+    cleanup()
+    vi.clearAllMocks()
+  })
+  const entry = (id: number, at: string, kind: string, subject: string) => ({ id, at, actor: 'u', actor_name: 'Ann', kind, subject, detail: null })
+
+  it('lists changes by day, newest first, and loads older ones', async () => {
+    m.fetchActivity
+      .mockResolvedValueOnce([entry(5, '2026-12-11T10:00:00Z', 'child_added', 'Noa'), entry(4, '2026-12-10T09:00:00Z', 'laptop_added', 'Desk PC')])
+      .mockResolvedValueOnce([entry(3, '2026-12-09T08:00:00Z', 'invite_made', '')])
+    render(<Activity />)
+    expect(await screen.findByText('Ann added Noa')).toBeTruthy()
+    expect(screen.getByText('Ann added the laptop Desk PC')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: /11 December/ })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: /10 December/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Show older' }))
+    expect(await screen.findByText('Ann made an invite link')).toBeTruthy()
+    expect(m.fetchActivity).toHaveBeenLastCalledWith(4)
+    expect(screen.queryByRole('button', { name: 'Show older' })).toBeNull()
+  })
+
+  it('says when nothing has happened yet', async () => {
+    m.fetchActivity.mockResolvedValue([])
+    render(<Activity />)
+    expect(await screen.findByText(/Nothing here yet/)).toBeTruthy()
   })
 })

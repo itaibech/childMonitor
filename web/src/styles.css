@@ -372,3 +372,8 @@ details.panel[open] summary { margin-block-end: .75rem; }
 .danger label { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-block: .75rem; }
 .admin-homes { list-style: none; padding: 0; display: grid; gap: 1rem; }
 .admin-homes ul { padding-inline-start: 1.1rem; margin-block: .5rem; }
+
+/* Activity log: a time column, then the sentence */
+.activity { list-style: none; padding: 0; margin: 0 0 1.5rem; }
+.activity li { display: flex; gap: 0.75rem; padding: 0.4rem 0; border-bottom: 1px solid var(--line-soft); }
+.activity time { flex: none; width: 3.2rem; color: var(--muted); font-variant-numeric: tabular-nums; }

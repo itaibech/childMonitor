@@ -6,7 +6,8 @@ import { CategorySettings } from './Categories.tsx'
 import { Command } from './Download.tsx'
 import { isOutdated, LATEST } from './health.ts'
 import { LimitsSection } from './Limits.tsx'
-import type { AdminHome, Child, Device, DeviceUser, Home, Offline } from './types.ts'
+import type { ActivityEntry, AdminActivityEntry, AdminHome, Child, Device, DeviceUser, Home, Offline } from './types.ts'
+import { describeActivity, describeKind, fmtLongDay, fmtTime } from './usage.ts'
 
 function useAsync<T>(fn: () => Promise<T>): { value: T | null; error: string | null; reload: () => void } {
   const [value, setValue] = useState<T | null>(null)
@@ -348,6 +349,78 @@ export function AllHomes() {
       {error && <p role="alert">{error}</p>}
       <p>{view.value.homes.length} homes</p>
       <ul className="admin-homes">{view.value.homes.map((h) => <AdminHomeCard key={h.id} h={h} />)}</ul>
+      <AdminFeed />
     </div>
+  )
+}
+
+/** Newest-first entries, a page at a time ("Show older" asks for entries before the last id). */
+function usePaged<T extends { id: number }>(fetch: (before?: number) => Promise<T[]>) {
+  const [items, setItems] = useState<T[] | null>(null)
+  const [more, setMore] = useState(false)
+  const [error, setError] = useState('')
+  const load = useCallback((before?: number) => {
+    fetch(before).then((page) => {
+      setItems((old) => [...(before === undefined ? [] : old ?? []), ...page])
+      setMore(page.length === data.ACTIVITY_PAGE)
+    }, (e: unknown) => setError(errText(e)))
+  }, [fetch])
+  useEffect(() => load(), [load])
+  const older = () => { if (items?.length) load(items[items.length - 1].id) }
+  return { items, more, error, older }
+}
+
+/** Entries grouped by day in the home's time zone, keeping their order. */
+function byDay<T extends { at: string }>(items: T[]): Array<[string, T[]]> {
+  const groups = new Map<string, T[]>()
+  for (const it of items) {
+    const day = fmtLongDay(new Date(it.at))
+    groups.set(day, [...(groups.get(day) ?? []), it])
+  }
+  return [...groups.entries()]
+}
+
+function DayList<T extends { id: number; at: string }>({ items, line }: { items: T[]; line: (it: T) => string }) {
+  return (
+    <>
+      {byDay(items).map(([day, rows]) => (
+        <section key={day}>
+          <h2>{day}</h2>
+          <ul className="activity">
+            {rows.map((it) => <li key={it.id}><time dateTime={it.at}>{fmtTime(it.at)}</time> {line(it)}</li>)}
+          </ul>
+        </section>
+      ))}
+    </>
+  )
+}
+
+/** The home's activity log: who changed what, and laptop milestones. */
+export function Activity() {
+  const log = usePaged<ActivityEntry>(data.fetchActivity)
+  if (log.error) return <p role="alert">Could not load: {log.error}</p>
+  if (!log.items) return <p className="muted">Loading…</p>
+  return (
+    <div className="page">
+      <h1>Activity</h1>
+      <p className="muted">Changes to your home, its settings and its laptops. What your children do is on their own pages.</p>
+      {log.items.length === 0 && <p>Nothing here yet. Changes you make in Settings and Categories will show up here.</p>}
+      <DayList items={log.items} line={describeActivity} />
+      {log.more && <button className="btn btn-quiet" onClick={log.older}>Show older</button>}
+    </div>
+  )
+}
+
+/** Super admin: recent activity across homes, without names of children, laptops, apps or sites. */
+function AdminFeed() {
+  const log = usePaged<AdminActivityEntry>(data.fetchAdminActivity)
+  if (log.error) return <p role="alert">Could not load activity: {log.error}</p>
+  if (!log.items) return null
+  return (
+    <section>
+      <h2>Recent activity</h2>
+      <DayList items={log.items} line={(a) => `${a.home ?? 'Child Monitor'}: ${describeKind(a.kind, a.actor_name)}`} />
+      {log.more && <button className="btn btn-quiet" onClick={log.older}>Show older</button>}
+    </section>
   )
 }

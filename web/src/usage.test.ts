@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { addDays, allowedMinutes, byCategory, limitUsedMs, byHour, clip, dailyMs, dayFacts, dayRange, lateMs, makeCategorizer, screenTimeMs, toPattern, topBy, UNCATEGORIZED, WEB_UNKNOWN, weekDates } from './usage'
+import { addDays, describeActivity, describeKind, allowedMinutes, byCategory, limitUsedMs, byHour, clip, dailyMs, dayFacts, dayRange, lateMs, makeCategorizer, screenTimeMs, toPattern, topBy, UNCATEGORIZED, WEB_UNKNOWN, weekDates } from './usage'
 
 const MIN = 60_000
 const row = (s: string, e: string, process = 'a.exe') => ({ started_at: s, ended_at: e, process })
@@ -159,5 +159,34 @@ describe('home time zone', () => {
     expect(u.fmtTime(t)).toBe('18:30')
     expect(u.dayRange('2026-12-11').start.toISOString()).toBe('2026-12-11T05:00:00.000Z')
     u.setHomeTimeZone('Asia/Jerusalem')
+  })
+})
+
+describe('activity sentences', () => {
+  const a = (kind: string, subject: string | null, detail: Record<string, unknown> | null = null, actor_name: string | null = 'Ann') =>
+    ({ id: 1, at: '2026-12-11T10:00:00Z', actor: null, actor_name, kind, subject, detail })
+
+  it('says who changed what', () => {
+    expect(describeActivity(a('child_renamed', 'Noa B', { from: 'Noa' }))).toBe('Ann renamed Noa to Noa B')
+    expect(describeActivity(a('limit_changed', 'Noa · Games', { from: 30, to: 45 }))).toBe('Ann changed the limit for Noa · Games from 30 to 45 min a day')
+    expect(describeActivity(a('limit_extended', 'Noa · Games', { to: 20 }))).toBe('Ann gave Noa · Games 20 extra min today')
+    expect(describeActivity(a('limit_extended', 'Noa · Games', { to: 0 }))).toBe("Ann took back today's extra time for Noa · Games")
+    expect(describeActivity(a('site_categorized', 'roblox.com', { category: 'Games' }))).toBe('Ann put roblox.com in Games')
+  })
+
+  it('tells laptop events without a person', () => {
+    expect(describeActivity(a('laptop_connected', 'Desk PC', null, null))).toBe('Desk PC connected for the first time')
+    expect(describeActivity(a('laptop_updated', 'Desk PC', { from: '1.1.0', to: '1.2.0' }, null))).toBe('Desk PC updated from 1.1.0 to 1.2.0')
+  })
+
+  it('names the joining parent and copes with unknown kinds', () => {
+    expect(describeActivity(a('parent_joined', 'dana@x.test', null, 'Dana'))).toBe('dana@x.test joined the home')
+    expect(describeActivity(a('something_new', 'x', null, null))).toBe('Someone: something new')
+  })
+
+  it('describes a kind without its subject, for the operator', () => {
+    expect(describeKind('child_added', 'Ann')).toBe('Ann added a child')
+    expect(describeKind('laptop_connected', null)).toBe('A laptop connected for the first time')
+    expect(describeKind('something_new', null)).toBe('Someone: something new')
   })
 })

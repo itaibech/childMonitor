@@ -1,5 +1,5 @@
 import { supabase } from './supabase.ts'
-import type { AdminHome, AppSession, Child, Device, DeviceEvent, DeviceUser, Home, Invite, Member, Offline, TimeLimit, WebSession } from './types.ts'
+import type { ActivityEntry, AdminActivityEntry, AdminHome, AppSession, Child, Device, DeviceEvent, DeviceUser, Home, Invite, Member, Offline, TimeLimit, WebSession } from './types.ts'
 import type { Range, SiteCategory } from './usage.ts'
 
 export interface DayData {
@@ -289,4 +289,17 @@ export async function fetchAdminOverview(): Promise<{ signups_open: boolean; hom
 
 export async function setSignupsOpen(open: boolean): Promise<void> {
   check(await supabase.rpc('admin_set_signups', { open }))
+}
+
+export const ACTIVITY_PAGE = 50
+
+/** The home's activity log, newest first; `before` pages to older entries. */
+export async function fetchActivity(before?: number): Promise<ActivityEntry[]> {
+  const q = supabase.from('activity').select('*').order('id', { ascending: false }).limit(ACTIVITY_PAGE)
+  return ok(await (before === undefined ? q : q.lt('id', before)))
+}
+
+/** Super admin: activity across homes, without subjects or details. */
+export async function fetchAdminActivity(before?: number): Promise<AdminActivityEntry[]> {
+  return ok(await supabase.rpc('admin_activity', { before: before ?? null, lim: ACTIVITY_PAGE })) as AdminActivityEntry[]
 }

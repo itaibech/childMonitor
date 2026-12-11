@@ -1,4 +1,4 @@
-import type { TimeLimit } from './types.ts'
+import type { ActivityEntry, TimeLimit } from './types.ts'
 
 const HOUR_MS = 3_600_000
 const MIN_MS = 60_000
@@ -248,3 +248,65 @@ export function limitUsedMs(limit: TimeLimit, apps: Array<Timed & { process: str
 }
 
 export const limitName = (l: TimeLimit) => l.app ?? l.category ?? ''
+
+type Sentence = (who: string, s: string, d: Record<string, unknown>) => string
+
+/** One plain sentence per kind of activity entry. */
+const SENTENCES: Record<string, Sentence> = {
+  home_created: (w, s) => `${w} created the home ${s}`,
+  home_deleted: (w, s) => `${w} deleted the home ${s}`,
+  parent_joined: (_w, s) => `${s} joined the home`,
+  parent_removed: (w, s) => `${w} removed ${s}`,
+  invite_made: (w) => `${w} made an invite link`,
+  invite_revoked: (w) => `${w} revoked an invite link`,
+  child_added: (w, s) => `${w} added ${s}`,
+  child_renamed: (w, s, d) => `${w} renamed ${String(d.from)} to ${s}`,
+  child_removed: (w, s) => `${w} removed ${s}`,
+  schedule_changed: (w, s) => `${w} changed ${s}'s offline time`,
+  laptop_added: (w, s) => `${w} added the laptop ${s}`,
+  laptop_renamed: (w, s, d) => `${w} renamed the laptop ${String(d.from)} to ${s}`,
+  laptop_removed: (w, s) => `${w} removed the laptop ${s}`,
+  laptop_reset: (w, s) => `${w} made a new install code for ${s}`,
+  laptop_connected: (_w, s) => `${s} connected for the first time`,
+  laptop_updated: (_w, s, d) => `${s} updated from ${String(d.from)} to ${String(d.to)}`,
+  limit_added: (w, s, d) => `${w} set a limit for ${s}: ${String(d.to)} min a day`,
+  limit_changed: (w, s, d) => `${w} changed the limit for ${s} from ${String(d.from)} to ${String(d.to)} min a day`,
+  limit_extended: (w, s, d) => (Number(d.to) > 0 ? `${w} gave ${s} ${String(d.to)} extra min today` : `${w} took back today's extra time for ${s}`),
+  limit_removed: (w, s) => `${w} removed the limit for ${s}`,
+  category_added: (w, s) => `${w} added the category ${s}`,
+  category_renamed: (w, s, d) => `${w} renamed the category ${String(d.from)} to ${s}`,
+  category_removed: (w, s) => `${w} removed the category ${s}`,
+  site_categorized: (w, s, d) => `${w} put ${s} in ${String(d.category)}`,
+  site_uncategorized: (w, s, d) => `${w} took ${s} out of ${String(d.category)}`,
+  diagnostics_sent: (w) => `${w} sent diagnostics`,
+  signups_opened: (w) => `${w} opened sign-ups`,
+  signups_closed: (w) => `${w} closed sign-ups`,
+}
+
+const unknownKind = (who: string, kind: string) => `${who}: ${kind.replace(/_/g, ' ')}`
+
+/** "Ann renamed Noa to Noa B": an activity entry as a sentence for the home's own log. */
+export function describeActivity(a: ActivityEntry): string {
+  const who = a.actor_name ?? 'Someone'
+  const say = SENTENCES[a.kind]
+  return say ? say(who, a.subject ?? '', a.detail ?? {}) : unknownKind(who, a.kind)
+}
+
+/** What the operator sees: the kind of change without its subject ("Ann added a child"). */
+const KIND_PHRASES: Record<string, string> = {
+  home_created: 'created a home', home_deleted: 'deleted a home', parent_joined: 'joined a home', parent_removed: 'removed a parent',
+  invite_made: 'made an invite link', invite_revoked: 'revoked an invite link',
+  child_added: 'added a child', child_renamed: 'renamed a child', child_removed: 'removed a child', schedule_changed: 'changed an offline time',
+  laptop_added: 'added a laptop', laptop_renamed: 'renamed a laptop', laptop_removed: 'removed a laptop', laptop_reset: 'made a new install code',
+  laptop_connected: 'connected for the first time', laptop_updated: 'updated its client',
+  limit_added: 'set a limit', limit_changed: 'changed a limit', limit_extended: 'changed extra time', limit_removed: 'removed a limit',
+  category_added: 'added a category', category_renamed: 'renamed a category', category_removed: 'removed a category',
+  site_categorized: 'put a site or app in a category', site_uncategorized: 'took a site or app out of a category',
+  diagnostics_sent: 'sent diagnostics', signups_opened: 'opened sign-ups', signups_closed: 'closed sign-ups',
+}
+
+export function describeKind(kind: string, actorName: string | null): string {
+  const phrase = KIND_PHRASES[kind]
+  if (!phrase) return unknownKind(actorName ?? 'Someone', kind)
+  return `${actorName ?? (kind.startsWith('laptop_') ? 'A laptop' : 'Someone')} ${phrase}`
+}
