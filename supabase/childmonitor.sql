@@ -3,6 +3,149 @@ set search_path to childmonitor, public;
 create schema if not exists childmonitor;
 grant usage on schema childmonitor to anon, authenticated;
 
+-- Homes: every parent account belongs to at most one home; all data below belongs to a home.
+create table if not exists childmonitor.homes (
+  id uuid primary key default gen_random_uuid(),
+  name text not null check (length(trim(name)) between 1 and 60),
+  timezone text not null default 'Asia/Jerusalem',
+  created_by uuid references auth.users(id) on delete cascade, -- the owner; deleting the account deletes the home
+  created_at timestamptz not null default now()
+);
+create table if not exists childmonitor.home_members (
+  home_id uuid not null references childmonitor.homes(id) on delete cascade,
+  user_id uuid not null unique references auth.users(id) on delete cascade,
+  role text not null check (role in ('owner', 'parent')),
+  joined_at timestamptz not null default now(),
+  primary key (home_id, user_id)
+);
+-- Invite links: the raw token is shown once; only its sha256 is kept. Single use, 7 days.
+create table if not exists childmonitor.invites (
+  id uuid primary key default gen_random_uuid(),
+  home_id uuid not null references childmonitor.homes(id) on delete cascade,
+  token_hash text not null unique,
+  created_by uuid references auth.users(id) on delete set null,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null default now() + interval '7 days',
+  used_at timestamptz,
+  used_by uuid references auth.users(id) on delete set null
+);
+create table if not exists childmonitor.settings (key text primary key, value jsonb not null);
+insert into childmonitor.settings(key, value) values ('signups_open', 'false') on conflict (key) do nothing;
+alter table childmonitor.homes enable row level security;
+alter table childmonitor.home_members enable row level security;
+alter table childmonitor.invites enable row level security;
+alter table childmonitor.settings enable row level security;
+
+create or replace function childmonitor.my_home() returns uuid
+language sql stable security definer set search_path = '' as $$
+  select home_id from childmonitor.home_members where user_id = auth.uid()
+$$;
+
+create or replace function childmonitor.my_role() returns text
+language sql stable security definer set search_path = '' as $$
+  select role from childmonitor.home_members where user_id = auth.uid()
+$$;
+
+create or replace function childmonitor.token_hash(tok text) returns text
+language sql immutable set search_path = '' as $$
+  select encode(extensions.digest(convert_to(tok, 'utf8'), 'sha256'), 'hex')
+$$;
+
+create or replace function childmonitor.create_home(home_name text, tz text) returns uuid
+language plpgsql security definer set search_path = '' as $$
+declare h uuid;
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  if childmonitor.my_home() is not null then raise exception 'already in a home'; end if;
+  if not public.is_admin() and not coalesce((select value = 'true'::jsonb from childmonitor.settings where key = 'signups_open'), false)
+    then raise exception 'signups closed'; end if;
+  if not exists (select 1 from pg_catalog.pg_timezone_names where name = tz) then raise exception 'bad timezone'; end if;
+  insert into childmonitor.homes(name, timezone, created_by) values (trim(home_name), tz, auth.uid()) returning id into h;
+  insert into childmonitor.home_members(home_id, user_id, role) values (h, auth.uid(), 'owner');
+  return h;
+end $$;
+
+create or replace function childmonitor.make_invite() returns text
+language plpgsql security definer set search_path = '' as $$
+declare h uuid := childmonitor.my_home(); tok text := encode(extensions.gen_random_bytes(32), 'hex');
+begin
+  if h is null then raise exception 'forbidden'; end if;
+  perform 1 from childmonitor.homes where id = h for update; -- one cap check at a time per home
+  if (select count(*) from childmonitor.home_members where home_id = h)
+   + (select count(*) from childmonitor.invites where home_id = h and used_at is null and expires_at > now()) >= 4
+    then raise exception 'home is full'; end if;
+  insert into childmonitor.invites(home_id, token_hash, created_by) values (h, childmonitor.token_hash(tok), auth.uid());
+  return tok;
+end $$;
+
+create or replace function childmonitor.redeem_invite(token text) returns uuid
+language plpgsql security definer set search_path = '' as $$
+declare h uuid;
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  if childmonitor.my_home() is not null then raise exception 'already in a home'; end if;
+  update childmonitor.invites set used_at = now(), used_by = auth.uid()
+   where token_hash = childmonitor.token_hash(token) and used_at is null and expires_at > now()
+  returning home_id into h;
+  if h is null then raise exception 'invalid invite'; end if;
+  insert into childmonitor.home_members(home_id, user_id, role) values (h, auth.uid(), 'parent');
+  return h;
+end $$;
+
+create or replace function childmonitor.revoke_invite(invite uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if childmonitor.my_role() is distinct from 'owner' then raise exception 'forbidden'; end if;
+  delete from childmonitor.invites where id = invite and home_id = childmonitor.my_home() and used_at is null;
+end $$;
+
+create or replace function childmonitor.remove_parent(member uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if childmonitor.my_role() is distinct from 'owner' then raise exception 'forbidden'; end if;
+  delete from childmonitor.home_members where home_id = childmonitor.my_home() and user_id = member and role = 'parent';
+  if not found then raise exception 'unknown member'; end if;
+end $$;
+
+create or replace function childmonitor.delete_home() returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if childmonitor.my_role() is distinct from 'owner' then raise exception 'forbidden'; end if;
+  delete from childmonitor.homes where id = childmonitor.my_home();
+end $$;
+
+create or replace function childmonitor.my_home_info() returns table(id uuid, name text, timezone text, role text)
+language sql stable security definer set search_path = '' as $$
+  select h.id, h.name, h.timezone, m.role from childmonitor.home_members m join childmonitor.homes h on h.id = m.home_id
+   where m.user_id = auth.uid()
+$$;
+
+create or replace function childmonitor.list_members() returns table(user_id uuid, role text, name text, email text, joined_at timestamptz)
+language sql stable security definer set search_path = '' as $$
+  select m.user_id, m.role, u.raw_user_meta_data->>'full_name', u.email::text, m.joined_at
+    from childmonitor.home_members m join auth.users u on u.id = m.user_id
+   where m.home_id = childmonitor.my_home()
+   order by m.joined_at
+$$;
+
+create or replace function childmonitor.list_invites() returns table(id uuid, expires_at timestamptz)
+language sql stable security definer set search_path = '' as $$
+  select i.id, i.expires_at from childmonitor.invites i
+   where i.home_id = childmonitor.my_home() and i.used_at is null and i.expires_at > now()
+   order by i.created_at
+$$;
+
+do $$
+declare f text;
+begin
+  foreach f in array array['my_home()', 'my_role()', 'create_home(text, text)', 'make_invite()', 'redeem_invite(text)',
+    'revoke_invite(uuid)', 'remove_parent(uuid)', 'delete_home()', 'my_home_info()', 'list_members()', 'list_invites()'] loop
+    execute format('revoke all on function childmonitor.%s from public, anon', f);
+    execute format('grant execute on function childmonitor.%s to authenticated', f);
+  end loop;
+  revoke all on function childmonitor.token_hash(text) from public, anon, authenticated;
+end $$;
+
 create table if not exists childmonitor.children (
   id uuid primary key default gen_random_uuid(),
   name text not null,

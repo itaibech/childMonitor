@@ -1,5 +1,5 @@
 begin;
-select plan(50);
+select plan(73);
 
 -- as admin
 set local test.admin = 'on';
@@ -164,6 +164,63 @@ set local test.admin = 'on';
 select lives_ok($$ insert into childmonitor.diagnostics(body) values ('report') $$, 'admin can send diagnostics');
 set local test.admin = 'off';
 select is((select count(*)::int from childmonitor.diagnostics), 0, 'non-admin cannot read diagnostics');
+reset role;
+
+-- ===== Homes, members, invites (Task 1) =====
+reset role;
+\set UA '{"sub":"a0000000-0000-0000-0000-00000000000a","email":"a@x.test","app_metadata":{"provider":"google"}}'
+\set UB '{"sub":"b0000000-0000-0000-0000-00000000000b","email":"b@x.test","app_metadata":{"provider":"google"}}'
+\set UC '{"sub":"c0000000-0000-0000-0000-00000000000c","email":"c@x.test","app_metadata":{"provider":"google"}}'
+insert into auth.users(id, email, raw_user_meta_data) values
+  ('a0000000-0000-0000-0000-00000000000a', 'a@x.test', '{"full_name":"Ann"}'),
+  ('b0000000-0000-0000-0000-00000000000b', 'b@x.test', '{"full_name":"Ben"}'),
+  ('c0000000-0000-0000-0000-00000000000c', 'c@x.test', '{}'),
+  ('d0000000-0000-0000-0000-00000000000d', 'd@x.test', '{}'),
+  ('e0000000-0000-0000-0000-00000000000e', 'e@x.test', '{}');
+update childmonitor.settings set value = 'false' where key = 'signups_open';
+set local role anon;
+select throws_ok($$ select childmonitor.create_home('x', 'UTC') $$, '42501', null, 'anon cannot create a home');
+reset role;
+set local role authenticated;
+set local test.admin = 'off';
+select set_config('request.jwt.claims', :'UA', true);
+select throws_ok($$ select childmonitor.create_home('Ann home', 'UTC') $$, 'signups closed');
+select throws_ok($$ select count(*) from childmonitor.homes $$, '42501', null, 'parents cannot read homes directly');
+reset role;
+update childmonitor.settings set value = 'true' where key = 'signups_open';
+set local role authenticated;
+select throws_ok($$ select childmonitor.create_home('Ann home', 'Not/AZone') $$, 'bad timezone');
+select lives_ok($$ select set_config('t.ha', childmonitor.create_home('Ann home', 'Europe/London')::text, true) $$, 'a signed-in parent can create a home');
+select is((select name || ' ' || timezone || ' ' || role from childmonitor.my_home_info()), 'Ann home Europe/London owner', 'creator is the owner');
+select throws_ok($$ select childmonitor.create_home('Second', 'UTC') $$, 'already in a home');
+select lives_ok($$ select set_config('t.inv', childmonitor.make_invite(), true) $$, 'owner can make an invite');
+select set_config('request.jwt.claims', :'UB', true);
+select is(childmonitor.redeem_invite(current_setting('t.inv'))::text, current_setting('t.ha'), 'invite joins the home');
+select is((select role from childmonitor.my_home_info()), 'parent', 'invited parent has role parent');
+select throws_ok($$ select childmonitor.remove_parent('a0000000-0000-0000-0000-00000000000a') $$, 'forbidden');
+select throws_ok($$ select childmonitor.delete_home() $$, 'forbidden');
+select set_config('request.jwt.claims', :'UC', true);
+select throws_ok(format('select childmonitor.redeem_invite(%L)', current_setting('t.inv')), 'invalid invite', 'an invite works once');
+select is(childmonitor.my_home(), null, 'outsider has no home');
+select is((select count(*)::int from childmonitor.list_members()), 0, 'outsider sees no members');
+select set_config('request.jwt.claims', :'UA', true);
+select is((select string_agg(coalesce(name, '-') || ' ' || email || ' ' || role, ', ' order by role, email) from childmonitor.list_members()),
+          'Ann a@x.test owner, Ben b@x.test parent', 'owner sees the members');
+select set_config('t.inv2', childmonitor.make_invite(), true);
+select set_config('t.inv3', childmonitor.make_invite(), true);
+select throws_ok($$ select childmonitor.make_invite() $$, 'home is full');
+select is((select count(*)::int from childmonitor.list_invites()), 2, 'open invites are listed');
+select lives_ok($$ select childmonitor.revoke_invite((select id from childmonitor.list_invites() order by id limit 1)) $$, 'owner can revoke an invite');
+reset role;
+update childmonitor.invites set expires_at = now() - interval '1 minute' where used_at is null;
+set local role authenticated;
+select set_config('request.jwt.claims', :'UC', true);
+select throws_ok(format('select childmonitor.redeem_invite(%L)', current_setting('t.inv3')), 'invalid invite', 'an expired invite fails');
+select set_config('request.jwt.claims', :'UA', true);
+select lives_ok($$ select childmonitor.remove_parent('b0000000-0000-0000-0000-00000000000b') $$, 'owner can remove a parent');
+select throws_ok($$ select childmonitor.remove_parent('a0000000-0000-0000-0000-00000000000a') $$, 'unknown member');
+select set_config('request.jwt.claims', :'UB', true);
+select is(childmonitor.my_home(), null, 'a removed parent has no home');
 reset role;
 
 select * from finish();
