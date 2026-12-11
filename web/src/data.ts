@@ -1,5 +1,5 @@
 import { supabase } from './supabase.ts'
-import type { AppSession, Child, Device, DeviceEvent, DeviceUser, Offline, TimeLimit, WebSession } from './types.ts'
+import type { AppSession, Child, Device, DeviceEvent, DeviceUser, Home, Invite, Member, Offline, TimeLimit, WebSession } from './types.ts'
 import type { Range, SiteCategory } from './usage.ts'
 
 export interface DayData {
@@ -209,7 +209,10 @@ export async function deleteCategory(name: string): Promise<void> {
 }
 
 export async function setSiteCategory(kind: 'site' | 'app', pattern: string, category: string): Promise<void> {
-  check(await supabase.from('site_categories').upsert({ kind, pattern: pattern.toLowerCase(), category, source: 'manual' }))
+  check(await supabase.from('site_categories').upsert(
+    { kind, pattern: pattern.toLowerCase(), category, source: 'manual' },
+    { onConflict: 'home_id,kind,pattern' },
+  ))
 }
 
 export async function removeSiteCategory(kind: 'site' | 'app', pattern: string): Promise<void> {
@@ -236,3 +239,43 @@ export async function removeTimeLimit(id: string): Promise<void> {
 export async function extendLimit(id: string, addMinutes: number): Promise<void> {
   check(await supabase.rpc('extend_limit', { lim: id, add_minutes: addMinutes }))
 }
+
+/** The signed-in parent's home, or null before they create or join one. */
+export async function fetchMyHome(): Promise<Home | null> {
+  const rows = ok(await supabase.rpc('my_home_info')) as Home[]
+  return rows[0] ?? null
+}
+
+export async function createHome(name: string, timezone: string): Promise<string> {
+  return ok(await supabase.rpc('create_home', { home_name: name, tz: timezone })) as string
+}
+
+export async function makeInvite(): Promise<string> {
+  return ok(await supabase.rpc('make_invite')) as string
+}
+
+export async function redeemInvite(token: string): Promise<string> {
+  return ok(await supabase.rpc('redeem_invite', { token })) as string
+}
+
+export async function listInvites(): Promise<Invite[]> {
+  return ok(await supabase.rpc('list_invites')) as Invite[]
+}
+
+export async function revokeInvite(id: string): Promise<void> {
+  check(await supabase.rpc('revoke_invite', { invite: id }))
+}
+
+export async function listMembers(): Promise<Member[]> {
+  return ok(await supabase.rpc('list_members')) as Member[]
+}
+
+export async function removeParent(userId: string): Promise<void> {
+  check(await supabase.rpc('remove_parent', { member: userId }))
+}
+
+export async function deleteHome(): Promise<void> {
+  check(await supabase.rpc('delete_home'))
+}
+
+export const inviteLink = (token: string): string => `${location.origin}${location.pathname}#/join/${token}`

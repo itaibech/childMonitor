@@ -72,3 +72,23 @@ export interface DeviceUser {
   supervised: boolean
   first_seen_at: string
 }
+
+export interface Home {
+  id: string
+  name: string
+  timezone: string
+  role: 'owner' | 'parent'
+}
+
+export interface Member {
+  user_id: string
+  role: 'owner' | 'parent'
+  name: string | null
+  email: string
+  joined_at: string
+}
+
+export interface Invite {
+  id: string
+  expires_at: string
+}
