@@ -1,6 +1,6 @@
 # childMonitor
 
-Parental monitoring for Windows laptops: a per-device agent uploads app and site usage to Supabase (schema `childmonitor`), and a parent dashboard reads it under RLS (admin only). Components: `agent/` (.NET service + helper; sites come from the Chrome/Edge history files, no browser extension), `web/` (dashboard), `supabase/`, `installer/`.
+Parental monitoring for Windows laptops: a per-device agent uploads app and site usage to Supabase (schema `childmonitor`), and a parent dashboard reads it under RLS: each home (a family's parents, children and laptops) sees only its own data; the operator gets a read-only All homes page with accounts and laptops, never children's data. Components: `agent/` (.NET service + helper; sites come from the Chrome/Edge history files, no browser extension), `web/` (dashboard), `supabase/`, `installer/`.
 
 ## Setup
 
@@ -19,6 +19,22 @@ Warning: re-running `add-app.sh` re-grants table privileges, so re-apply the SQL
 ```bash
 npx supabase db query --remote=hyeslwlewvvjiyizoduf --yes -f supabase/childmonitor.sql
 ```
+
+### Going live with separate homes (2026-12)
+
+The update from one admin to separate homes runs inside `supabase/childmonitor.sql`. It is safe to re-run.
+
+1. In the Supabase SQL editor (project `hyeslwlewvvjiyizoduf`), run the whole `supabase/childmonitor.sql`, then `notify pgrst, 'reload schema';`.
+   - It turns today's data into the home "Bechor home", owned by itai.bechor@gmail.com.
+   - It stops if that Google account doesn't exist.
+   - Laptops keep working. No reinstall is needed.
+2. Merge the `separate-homes` branch to `main` so Pages deploys the new dashboard. Do this only after step 1: the new dashboard needs the new database.
+3. Check:
+   - Settings shows a Parents panel with you as owner, and your children and laptops are all there.
+   - The All homes page lists one home.
+4. Sign-ups stay closed. People with an invite link can still join.
+   - Open sign-ups with the switch on the All homes page, but only once the activity log and release security are done.
+   - Rename the home in the SQL editor if you like: `update childmonitor.homes set name = '...'`.
 
 ### 2. Dashboard deploy
 
