@@ -1,10 +1,12 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { getSession, select, signInWithPassword } = vi.hoisted(() => ({
+const { getSession, select, fetchMyHome, redeemInvite, createHome } = vi.hoisted(() => ({
   getSession: vi.fn(),
   select: vi.fn(),
-  signInWithPassword: vi.fn(),
+  fetchMyHome: vi.fn(),
+  redeemInvite: vi.fn(),
+  createHome: vi.fn(),
 }))
 
 vi.mock('./supabase.ts', () => ({
@@ -13,52 +15,80 @@ vi.mock('./supabase.ts', () => ({
       getSession,
       onAuthStateChange: () => ({ data: { subscription: { unsubscribe: vi.fn() } } }),
       signInWithOAuth: vi.fn(),
-      signInWithPassword,
       signOut: vi.fn(),
     },
     from: () => ({ select }),
   },
 }))
 
+vi.mock('./data.ts', async (orig) => ({ ...(await orig<typeof import('./data.ts')>()), fetchMyHome, redeemInvite, createHome }))
+
 import { App } from './App.tsx'
+
+const signedIn = () => getSession.mockResolvedValue({ data: { session: { user: { email: 'someone@x.com' } } } })
 
 describe('App auth gate', () => {
   beforeEach(() => {
     select.mockResolvedValue({ data: null, error: { message: 'permission denied' } })
+    fetchMyHome.mockReset()
+    redeemInvite.mockReset()
+    createHome.mockReset()
+    localStorage.clear()
+    location.hash = ''
   })
   afterEach(cleanup)
 
-  it('shows a Google sign-in button without a session', async () => {
+  it('offers Google sign-in only', async () => {
     getSession.mockResolvedValue({ data: { session: null } })
     render(<App />)
     expect(await screen.findByRole('button', { name: 'Sign in with Google' })).toBeTruthy()
+    expect(screen.queryByLabelText('Password')).toBeNull()
   })
 
-  it('shows No access for a non-admin session', async () => {
-    getSession.mockResolvedValue({ data: { session: { user: { email: 'someone@x.com' } } } })
+  it('asks a parent with no home to create one', async () => {
+    signedIn()
+    fetchMyHome.mockResolvedValue(null)
     render(<App />)
-    expect(await screen.findByText(/No access/)).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'Create home' })).toBeTruthy()
   })
 
-  it('signs in with email and password and shows the error on failure', async () => {
+  it('creates a home in the browser time zone', async () => {
+    signedIn()
+    fetchMyHome.mockResolvedValueOnce(null).mockResolvedValue({ id: 'h', name: 'Our home', timezone: 'UTC', role: 'owner' })
+    createHome.mockResolvedValue('h')
+    render(<App />)
+    fireEvent.change(await screen.findByLabelText('Home name'), { target: { value: 'Our home' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create home' }))
+    await waitFor(() => expect(createHome).toHaveBeenCalledWith('Our home', Intl.DateTimeFormat().resolvedOptions().timeZone))
+    expect(await screen.findByText('Our home')).toBeTruthy()
+  })
+
+  it('says when sign-ups are closed', async () => {
+    signedIn()
+    fetchMyHome.mockResolvedValue(null)
+    createHome.mockRejectedValue(new Error('signups closed'))
+    render(<App />)
+    fireEvent.change(await screen.findByLabelText('Home name'), { target: { value: 'X' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create home' }))
+    expect(await screen.findByText(/isn't open for new homes yet/)).toBeTruthy()
+  })
+
+  it('keeps an invite link through sign-in', async () => {
+    location.hash = '#/join/ab12'
     getSession.mockResolvedValue({ data: { session: null } })
-    signInWithPassword.mockResolvedValue({ error: { message: 'Invalid login credentials' } })
     render(<App />)
-    const email = await screen.findByLabelText('Email')
-    expect(email.getAttribute('autocomplete')).toBe('username')
-    expect(screen.getByLabelText('Password').getAttribute('autocomplete')).toBe('current-password')
-    fireEvent.change(email, { target: { value: 'a@b.c' } })
-    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'pw' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
-    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Invalid login credentials')
-    expect(signInWithPassword).toHaveBeenCalledWith({ email: 'a@b.c', password: 'pw' })
+    await screen.findByRole('button', { name: 'Sign in with Google' })
+    expect(localStorage.getItem('cm.invite')).toBe('ab12')
   })
 
-  it('show password toggles the input type', async () => {
-    getSession.mockResolvedValue({ data: { session: null } })
+  it('joins the home from a kept invite after sign-in', async () => {
+    localStorage.setItem('cm.invite', 'tok')
+    signedIn()
+    fetchMyHome.mockResolvedValueOnce(null).mockResolvedValue({ id: 'h', name: 'Their home', timezone: 'UTC', role: 'parent' })
+    redeemInvite.mockResolvedValue('h')
     render(<App />)
-    const pw = await screen.findByLabelText('Password')
-    fireEvent.click(screen.getByLabelText('Show password'))
-    expect(pw.getAttribute('type')).toBe('text')
+    expect(await screen.findByText('Their home')).toBeTruthy()
+    expect(redeemInvite).toHaveBeenCalledWith('tok')
+    expect(localStorage.getItem('cm.invite')).toBeNull()
   })
 })

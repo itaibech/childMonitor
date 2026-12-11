@@ -1,14 +1,16 @@
 import type { Session } from '@supabase/supabase-js'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { supabase } from './supabase.ts'
 import { HomeArt, Logo } from './art.tsx'
 import { Categories } from './Categories.tsx'
+import * as data from './data.ts'
 import { ChildDay } from './ChildDay.tsx'
 import { Diagnose, Download } from './Download.tsx'
 import { Home } from './Home.tsx'
 import { Settings } from './Settings.tsx'
+import type { Home as HomeInfo } from './types.ts'
 
-const ADMIN = 'itai.bechor@gmail.com'
+const INVITE_KEY = 'cm.invite'
 
 export type Route =
   | { page: 'home' }
@@ -52,7 +54,7 @@ function useRoute(): Route {
   return parseRoute(hash)
 }
 
-function Nav({ page }: { page: Route['page'] }) {
+function Nav({ page, home }: { page: Route['page']; home: HomeInfo }) {
   const link = (href: string, label: string, on: boolean) => <a href={href} aria-current={on ? 'page' : undefined}>{label}</a>
   return (
     <header className="topbar">
@@ -64,6 +66,7 @@ function Nav({ page }: { page: Route['page'] }) {
         {link('#/settings', 'Settings', page === 'settings')}
         {link('#/diagnose', 'Diagnostics', page === 'diagnose')}
       </nav>
+      <span className="home-name">{home.name}</span>
       <button className="btn btn-quiet" onClick={() => void supabase.auth.signOut()}>Sign out</button>
     </header>
   )
@@ -79,55 +82,92 @@ function Page({ route }: { route: Route }) {
 }
 
 function SignIn() {
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [show, setShow] = useState(false)
   const google = () =>
     supabase.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + location.pathname } })
-  const submit = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault()
-    const form = new FormData(e.currentTarget)
-    setBusy(true)
-    const { error } = await supabase.auth.signInWithPassword({ email: String(form.get('email')), password: String(form.get('password')) })
-    setBusy(false)
-    setError(error?.message ?? '')
-  }
   return (
     <main className="signin">
       <HomeArt />
       <h1>Child Monitor</h1>
       <p className="lede">See how the children spend their time on their laptops.</p>
-      <form onSubmit={(e) => void submit(e)}>
-        <label htmlFor="email">Email</label>
-        <input id="email" name="email" type="email" autoComplete="username" spellCheck={false} required />
-        <label htmlFor="password">Password</label>
-        <input id="password" name="password" type={show ? 'text' : 'password'} autoComplete="current-password" enterKeyHint="done" required />
-        <label><input type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} /> Show password</label>
-        {error && <p role="alert">{error}</p>}
-        <button className="btn" type="submit" disabled={busy}>Sign in</button>
-      </form>
-      <button className="btn btn-quiet" onClick={() => void google()}>Sign in with Google</button>
+      {localStorage.getItem(INVITE_KEY) && <p className="note">Sign in to join the home you were invited to.</p>}
+      <button className="btn" onClick={() => void google()}>Sign in with Google</button>
     </main>
   )
 }
 
-export function App() {
-  const session = useSession()
-  const route = useRoute()
-  if (session === undefined) return null
-  if (!session) return <SignIn />
-  if (session.user.email !== ADMIN) {
-    return (
-      <main className="signin">
-        <p role="alert">No access for {session.user.email}. Sign in with the parent account.</p>
-        <button className="btn btn-quiet" onClick={() => void supabase.auth.signOut()}>Sign out</button>
-      </main>
-    )
+const NOT_OPEN = "Child Monitor isn't open for new homes yet. Ask a parent who uses it for an invite link."
+const friendly = (e: unknown) => {
+  const m = e instanceof Error ? e.message : String(e)
+  return m.includes('signups closed') ? NOT_OPEN : m
+}
+
+function CreateHome({ onDone, notice }: { onDone: () => void; notice: string }) {
+  const [error, setError] = useState(notice)
+  const [busy, setBusy] = useState(false)
+  const submit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    const name = String(new FormData(e.currentTarget).get('name')).trim()
+    setBusy(true)
+    data.createHome(name, Intl.DateTimeFormat().resolvedOptions().timeZone)
+      .then(onDone, (err: unknown) => setError(friendly(err)))
+      .finally(() => setBusy(false))
   }
   return (
+    <main className="signin">
+      <HomeArt />
+      <h1>Create your home</h1>
+      <p className="lede">Your children, laptops and settings live in your home. Invite the other parent from Settings.</p>
+      <form onSubmit={submit}>
+        <label htmlFor="home-name">Home name</label>
+        <input id="home-name" name="name" maxLength={60} placeholder="The Cohen family" required />
+        {error && <p role="alert">{error}</p>}
+        <button className="btn" type="submit" disabled={busy}>Create home</button>
+      </form>
+      <button className="btn btn-quiet" onClick={() => void supabase.auth.signOut()}>Sign out</button>
+    </main>
+  )
+}
+
+/** The signed-in parent's home; joins from a kept invite link first. undefined while loading. */
+function useHome(): { home: HomeInfo | null | undefined; notice: string; reload: () => void } {
+  const [home, setHome] = useState<HomeInfo | null | undefined>(undefined)
+  const [notice, setNotice] = useState('')
+  const reload = useCallback(() => {
+    data.fetchMyHome().then(async (h) => {
+      const token = localStorage.getItem(INVITE_KEY)
+      if (h || !token) return h
+      localStorage.removeItem(INVITE_KEY)
+      return data.redeemInvite(token).then(() => data.fetchMyHome(), (e: unknown) => { setNotice(`Couldn't join: ${friendly(e)}`); return null })
+    }).then(setHome, (e: unknown) => { setNotice(friendly(e)); setHome(null) })
+  }, [])
+  useEffect(reload, [reload])
+  return { home, notice, reload }
+}
+
+/** "#/join/<token>": keep the token through the Google redirect, then go home. */
+function keepInvite(): void {
+  const m = /^#\/join\/([0-9a-f]+)$/i.exec(location.hash)
+  if (!m) return
+  localStorage.setItem(INVITE_KEY, m[1])
+  history.replaceState(null, '', location.pathname + location.search + '#/')
+}
+
+function Signed() {
+  const route = useRoute()
+  const { home, notice, reload } = useHome()
+  if (home === undefined) return null
+  if (!home) return <CreateHome onDone={reload} notice={notice} />
+  return (
     <>
-      <Nav page={route.page} />
+      <Nav page={route.page} home={home} />
       <main className="shell"><Page route={route} /></main>
     </>
   )
+}
+
+export function App() {
+  useState(keepInvite)
+  const session = useSession()
+  if (session === undefined) return null
+  return session ? <Signed /> : <SignIn />
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { DownloadArt } from './art.tsx'
 import * as data from './data.ts'
+import { supabase } from './supabase.ts'
 import type { ClientFile, Diagnostic } from './data.ts'
 import release from '../../version.json'
 import { LATEST, summarizeReport } from './health.ts'
@@ -46,7 +47,7 @@ export function Command({ text, what }: { text: string; what: string }) {
 
 function DownloadButton({ file }: { file: ClientFile | null }) {
   const [error, setError] = useState('')
-  if (!file) return <p className="note">No client uploaded yet. Upload <b>{data.CLIENT_FILE}</b> below.</p>
+  if (!file) return <p className="note">The Windows client isn't available yet. Check back soon.</p>
   const go = () => data.clientDownloadUrl().then((url) => { location.href = url }, (e: unknown) => setError(message(e)))
   const day = (d: string | number) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })
   const updated = day(file.updatedAt)
@@ -254,7 +255,17 @@ function Faq() {
   )
 }
 
+// Only the operator uploads new client builds (the storage policy enforces it; this just hides the box).
+const OPERATOR = 'itai.bechor@gmail.com'
+
+function useIsOperator(): boolean {
+  const [yes, setYes] = useState(false)
+  useEffect(() => { supabase.auth.getSession().then(({ data: d }) => setYes(d.session?.user.email === OPERATOR)) }, [])
+  return yes
+}
+
 export function Download() {
+  const operator = useIsOperator()
   const [file, setFile] = useState<ClientFile | null | undefined>(undefined)
   const [error, setError] = useState('')
   const [tick, setTick] = useState(0)
@@ -281,7 +292,7 @@ export function Download() {
         <p>In the same folder, in an administrator PowerShell:</p>
         <Command text={UNINSTALL} what="uninstall command" />
       </section>
-      <Upload onDone={() => setTick((t) => t + 1)} />
+      {operator && <Upload onDone={() => setTick((t) => t + 1)} />}
     </div>
   )
 }

@@ -364,3 +364,9 @@ details.panel[open] summary { margin-block-end: .75rem; }
 .cat-list li { display: grid; grid-template-columns: auto 1fr auto auto auto; gap: .6rem; align-items: center; }
 .cat-list .name { font-weight: 700; }
 @media (width < 560px) { .cat-list li { grid-template-columns: auto 1fr; } }
+
+/* Home name in the top bar, delete-home box in Settings */
+.home-name { color: var(--muted); font-weight: 600; margin-inline-start: auto; margin-inline-end: .75rem; }
+.danger { margin-block-start: 1.25rem; }
+.danger summary { cursor: pointer; color: var(--rose); font-weight: 600; }
+.danger label { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-block: .75rem; }

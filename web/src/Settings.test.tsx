@@ -19,6 +19,14 @@ const m = vi.hoisted(() => ({
   fetchUncategorized: vi.fn(),
   addCategory: vi.fn(),
   fetchTimeLimits: vi.fn(),
+  fetchMyHome: vi.fn(),
+  listMembers: vi.fn(),
+  listInvites: vi.fn(),
+  makeInvite: vi.fn(),
+  removeParent: vi.fn(),
+  revokeInvite: vi.fn(),
+  deleteHome: vi.fn(),
+  inviteLink: (t: string) => `https://x.test/#/join/${t}`,
 }))
 vi.mock('./data.ts', () => m)
 
@@ -41,6 +49,14 @@ describe('Settings', () => {
     m.fetchUncategorized.mockResolvedValue([])
     m.addCategory.mockResolvedValue(undefined)
     m.fetchTimeLimits.mockResolvedValue([])
+    m.fetchMyHome.mockResolvedValue({ id: 'h', name: 'Our home', timezone: 'UTC', role: 'owner' })
+    m.listMembers.mockResolvedValue([
+      { user_id: 'u1', role: 'owner', name: 'Ann', email: 'ann@x.test', joined_at: '' },
+      { user_id: 'u2', role: 'parent', name: 'Ben', email: 'ben@x.test', joined_at: '' },
+    ])
+    m.listInvites.mockResolvedValue([])
+    m.makeInvite.mockResolvedValue('ab12')
+    m.removeParent.mockResolvedValue(undefined)
   })
   afterEach(() => {
     cleanup()
@@ -99,5 +115,29 @@ describe('Settings', () => {
     const box = await screen.findByLabelText('Supervised noa')
     fireEvent.click(box)
     await waitFor(() => expect(m.setSupervised).toHaveBeenCalledWith('dev1', 'S-1', false))
+  })
+
+  it('lets the owner remove the other parent but not themself', async () => {
+    render(<Settings />)
+    expect(await screen.findByText(/ben@x\.test/)).toBeTruthy()
+    const remove = screen.getAllByRole('button', { name: /^Remove (Ann|Ben)$/ })
+    expect(remove.map((b) => b.getAttribute('aria-label'))).toEqual(['Remove Ben'])
+    fireEvent.click(remove[0])
+    await waitFor(() => expect(m.removeParent).toHaveBeenCalledWith('u2'))
+  })
+
+  it('hides owner actions from a parent', async () => {
+    m.fetchMyHome.mockResolvedValue({ id: 'h', name: 'Our home', timezone: 'UTC', role: 'parent' })
+    render(<Settings />)
+    expect(await screen.findByText(/ben@x\.test/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Delete home' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Remove Ben' })).toBeNull()
+  })
+
+  it('shows a new invite link once', async () => {
+    render(<Settings />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Invite a parent' }))
+    expect(await screen.findByText('https://x.test/#/join/ab12')).toBeTruthy()
+    expect(screen.getByText(/works once, for 7 days/i)).toBeTruthy()
   })
 })

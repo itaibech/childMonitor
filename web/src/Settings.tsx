@@ -6,7 +6,7 @@ import { CategorySettings } from './Categories.tsx'
 import { Command } from './Download.tsx'
 import { isOutdated, LATEST } from './health.ts'
 import { LimitsSection } from './Limits.tsx'
-import type { Child, Device, DeviceUser, Offline } from './types.ts'
+import type { Child, Device, DeviceUser, Home, Offline } from './types.ts'
 
 function useAsync<T>(fn: () => Promise<T>): { value: T | null; error: string | null; reload: () => void } {
   const [value, setValue] = useState<T | null>(null)
@@ -230,6 +230,66 @@ function OfflineSection({ children }: { children: Child[] }) {
   )
 }
 
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+function NewInvite({ link }: { link: string }) {
+  return (
+    <div className="token" role="status">
+      <p><b>Invite link ready.</b> Send it to the other parent. It works once, for 7 days.</p>
+      <Command text={link} what="invite link" />
+    </div>
+  )
+}
+
+function DeleteHome({ home }: { home: Home }) {
+  const [typed, setTyped] = useState('')
+  const [error, setError] = useState('')
+  const go = () => data.deleteHome().then(() => location.reload(), (e: unknown) => setError(errText(e)))
+  return (
+    <details className="danger">
+      <summary>Delete this home</summary>
+      <p>This deletes every child, laptop, activity record, limit and category in {home.name}. Laptops stop reporting. It can't be undone.</p>
+      <label>Type <b>{home.name}</b> to confirm <input value={typed} onChange={(e) => setTyped(e.target.value)} /></label>
+      {error && <p role="alert">{error}</p>}
+      <button className="btn btn-danger" disabled={typed !== home.name} onClick={() => void go()}>Delete home</button>
+    </details>
+  )
+}
+
+function Members() {
+  const home = useAsync(data.fetchMyHome)
+  const members = useAsync(data.listMembers)
+  const invites = useAsync(data.listInvites)
+  const [link, setLink] = useState('')
+  const [error, setError] = useState('')
+  const owner = home.value?.role === 'owner'
+  const run = (p: Promise<unknown>) => { setError(''); p.then(() => { members.reload(); invites.reload() }, (e: unknown) => setError(errText(e))) }
+  const invite = () => run(data.makeInvite().then((t) => setLink(data.inviteLink(t))))
+  return (
+    <section className="panel">
+      <h2>Parents</h2>
+      {(error || members.error) && <p role="alert">{error || members.error}</p>}
+      <ul className="sort-list">
+        {members.value?.map((m) => (
+          <li key={m.user_id}>
+            <span className="name">{m.name ?? m.email} <span className="muted">{m.email}</span>{m.role === 'owner' && <span className="badge">owner</span>}</span>
+            {owner && m.role === 'parent' && <button className="btn btn-quiet" aria-label={`Remove ${m.name ?? m.email}`} onClick={() => run(data.removeParent(m.user_id))}>Remove</button>}
+          </li>
+        ))}
+        {invites.value?.map((i) => (
+          <li key={i.id}>
+            <span className="name muted">Invite waiting, until {new Date(i.expires_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })}</span>
+            {owner && <button className="btn btn-quiet" onClick={() => run(data.revokeInvite(i.id))}>Revoke</button>}
+          </li>
+        ))}
+      </ul>
+      <button className="btn" onClick={invite}>Invite a parent</button>
+      {link && <NewInvite link={link} />}
+      {owner && home.value && <DeleteHome home={home.value} />}
+    </section>
+  )
+}
+
 export function Settings() {
   const kids = useAsync<Child[]>(data.fetchChildren)
   const devs = useAsync<Device[]>(data.fetchDevices)
@@ -241,6 +301,7 @@ export function Settings() {
   return (
     <div className="page">
       <h1>Settings</h1>
+      <Members />
       <ChildrenSection children={kids.value} onChange={reload} />
       <OfflineSection children={kids.value} />
       <LimitsSection children={kids.value} />
