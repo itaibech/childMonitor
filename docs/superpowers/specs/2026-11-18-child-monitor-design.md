@@ -308,23 +308,28 @@ code signing later. The rest are builder's calls.
 - **Laptop uploads are rate limited:** at most 120 `ingest` calls per laptop per 10 minutes (a normal laptop makes
   about 14: one upload every 5 minutes, one settings check a minute). Over the limit the database answers HTTP 429
   (`sqlstate PT429`). Every client since 1.0 treats 429 as "stop and keep the rows queued", so nothing is lost and no
-  client update is needed. The client's version string is cut to 32 characters.
+  client update is needed. The client's version string is cut to 32 characters. The 500-row check runs before the
+  count; a call that fails later (a bad row) is rolled back and not counted, which the row cap keeps cheap.
 - **Bad tokens are not counted:** the token is 256 random bits and the lookup is one unique-index read, so guessing
   is hopeless and cheap to refuse. Counting failures would need the refusal to not raise, which old clients rely on.
 - **Website:** a content security policy in the built page (not in dev): scripts and styles only from the site
-  itself, connections only to the site and Supabase, images also from Google profile photos and `data:`, no
+  itself, connections only to the site and Supabase, images also from `data:` (child photos), no
   frames, no plugins, forms only to the site. `referrer` is `strict-origin-when-cross-origin`. GitHub Pages can't
   send headers, so `frame-ancestors` (clickjacking) is not covered; accepted, the app has no one-click actions that
   matter to an attacker in a frame.
 - **Terms and privacy:** two plain-language pages (`#/terms`, `#/privacy`), readable signed out and linked from
   the sign-in page and the page footer. They say what is collected, who sees it, how long it is kept, that the
-  parent must own or manage the laptop and tell the child, and how to delete everything. Not legal advice.
+  parent must own or manage the laptop and tell the child, and how to delete everything. They also say plainly that
+  the operator, as database administrator, could technically read any data, and what survives deleting a home (the
+  `home_deleted` note for 180 days, the parent's sign-in record, hosting request logs). Not legal advice.
 - **Repo:** MIT license, SECURITY.md (report privately through GitHub), Dependabot for npm, NuGet and GitHub Actions,
   CodeQL for TypeScript and C#, `npm audit` (high and above, production dependencies) in the deploy build, and
   every GitHub Action pinned to a commit.
-- **Releases:** pushing a tag `v1.2.3` (matching `version.json`) builds the zip on GitHub with `package.sh`, attests
-  it (`actions/attest-build-provenance`), and publishes a GitHub Release with the zip and its SHA-256. Itai uploads
-  that zip on the Download page as before; the page links to the release so anyone can compare the checksum.
+- **Releases:** pushing a tag `v1.2.3` (matching `version.json`, on a commit in `main`) builds the zip on GitHub with
+  `package.sh` in a read-only job, then a second job attests it (`actions/attest-build-provenance`) and publishes a
+  GitHub Release with the zip and its SHA-256. Itai uploads
+  that zip on the Download page as before; the page links to the release for the version it shows so anyone can
+  compare the checksum.
 - **Itai's checklist (security settings stay his):** GitHub secret scanning and push protection, private vulnerability
   reporting, branch protection on `main` requiring the build; Supabase auth rate limits and redirect URL allowlist;
   two-step sign-in on his Google, GitHub and Supabase accounts; apply to SignPath Foundation.

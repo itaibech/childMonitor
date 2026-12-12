@@ -216,7 +216,7 @@ function Steps() {
         <p>Here, in <a href="#/settings">Settings</a>, add the laptop. Copy the install code it shows; it appears only once.</p></li>
       <li><h3>Download and unzip</h3>
         <p>Sign in to the laptop with an administrator account, download the client, then right-click the zip and choose Extract All. Keep the suggested folder, <code>Downloads\ChildMonitor</code>.</p>
-        <p className="muted">To make sure the zip wasn't changed, compare its SHA-256 with the one on the <a href="https://github.com/itaibech/childMonitor/releases/latest">latest release</a>. In PowerShell: <code>(Get-FileHash .\Downloads\ChildMonitor.zip).Hash</code></p></li>
+        <p className="muted">To make sure the zip wasn't changed, compare its SHA-256 with the one on the <a href={`https://github.com/itaibech/childMonitor/releases/tag/v${release.version}`}>release for version {release.version}</a>. In a PowerShell window: <code>(Get-FileHash $HOME\Downloads\ChildMonitor.zip).Hash</code></p></li>
       <li><h3>Open PowerShell as administrator</h3>
         <p>Open Start, type PowerShell, right-click Windows PowerShell and choose Run as administrator. Then run these, one at a time:</p>
         <Command text={FOLDER} what="folder command" />

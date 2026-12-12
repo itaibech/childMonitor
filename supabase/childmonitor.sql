@@ -321,16 +321,18 @@ begin
   select id into dev from childmonitor.devices
    where token_hash = encode(extensions.digest(convert_to(token, 'utf8'), 'sha256'), 'hex');
   if dev is null then raise exception 'invalid token'; end if;
-  -- At most 120 calls per laptop per 10 minutes (normal is ~14). Over it: HTTP 429, which clients treat as
-  -- "keep the rows and try later". The raise rolls the count back, so it stays at the cap until the window ends.
-  update childmonitor.devices
-     set ingest_calls = case when ingest_window > now() - interval '10 minutes' then ingest_calls + 1 else 1 end,
-         ingest_window = case when ingest_window > now() - interval '10 minutes' then ingest_window else now() end
-   where id = dev returning ingest_calls into calls;
-  if calls > 120 then raise sqlstate 'PT429' using message = 'rate limited'; end if;
   batch := coalesce(batch, '{}'::jsonb);
   if (select coalesce(sum(jsonb_array_length(batch->k)), 0) from unnest(array['app_sessions', 'web_sessions', 'events', 'users']) k
        where jsonb_typeof(batch->k) = 'array') > 500 then raise exception 'batch too large'; end if;
+  -- At most 120 calls per laptop per 10 minutes (normal is ~14). Over it: HTTP 429, which clients treat as
+  -- "keep the rows and try later". Any raise rolls the count back, so it stays at the cap until the window ends;
+  -- it also means calls that fail later (a bad row) aren't counted, which the 500-row cap above keeps cheap.
+  update childmonitor.devices
+     set ingest_calls = case when ingest_window > now() - interval '10 minutes' then ingest_calls + 1 else 1 end,
+         ingest_window = case when ingest_window > now() - interval '10 minutes' then ingest_window else now() end,
+         last_seen_at = now(), agent_version = coalesce(left(batch->>'agent_version', 32), agent_version)
+   where id = dev returning ingest_calls into calls;
+  if calls > 120 then raise sqlstate 'PT429' using message = 'rate limited'; end if;
 
   n := childmonitor.ingest_sessions(dev, batch);
 
@@ -339,10 +341,6 @@ begin
     from jsonb_to_recordset(batch->'users') as r(sid text, win_user text, is_admin boolean)
    where r.sid is not null
   on conflict (device_id, sid) do update set win_user = excluded.win_user, is_admin = excluded.is_admin;
-
-  update childmonitor.devices
-     set last_seen_at = now(), agent_version = coalesce(left(batch->>'agent_version', 32), agent_version)
-   where id = dev;
 
   perform childmonitor.apply_retention();
 

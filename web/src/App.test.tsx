@@ -53,6 +53,8 @@ describe('App auth gate', () => {
     render(<App />)
     expect(await screen.findByRole('heading', { level: 1, name: 'Privacy' })).toBeTruthy()
     expect(screen.getByText(/kept for 90 days/)).toBeTruthy()
+    expect(screen.getByText(/could technically read any data/)).toBeTruthy()
+    expect(screen.getByText(/A few things stay afterwards/)).toBeTruthy()
     cleanup()
     location.hash = '#/terms'
     render(<App />)
