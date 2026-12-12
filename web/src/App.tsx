@@ -8,6 +8,7 @@ import { setHomeTimeZone } from './usage.ts'
 import { ChildDay } from './ChildDay.tsx'
 import { Diagnose, Download } from './Download.tsx'
 import { Home } from './Home.tsx'
+import { LegalLinks, Privacy, Terms } from './Legal.tsx'
 import { Activity, AllHomes, Settings } from './Settings.tsx'
 import type { Home as HomeInfo } from './types.ts'
 
@@ -22,6 +23,8 @@ export type Route =
   | { page: 'categories' }
   | { page: 'admin' }
   | { page: 'activity' }
+  | { page: 'terms' }
+  | { page: 'privacy' }
 
 export function parseRoute(hash: string): Route {
   const [path = '', query = ''] = hash.replace(/^#\/?/, '').split('?')
@@ -32,6 +35,8 @@ export function parseRoute(hash: string): Route {
   if (parts[0] === 'categories') return { page: 'categories' }
   if (parts[0] === 'admin') return { page: 'admin' }
   if (parts[0] === 'activity') return { page: 'activity' }
+  if (parts[0] === 'terms') return { page: 'terms' }
+  if (parts[0] === 'privacy') return { page: 'privacy' }
   if (parts[0] === 'child' && parts[1]) {
     const q = new URLSearchParams(query)
     return { page: 'child', id: parts[1], date: q.get('date'), week: q.get('view') === 'week' }
@@ -100,6 +105,8 @@ function SignIn() {
       <p className="lede">See how the children spend their time on their laptops.</p>
       {localStorage.getItem(INVITE_KEY) && <p className="note">Sign in to join the home you were invited to.</p>}
       <button className="btn" onClick={() => void google()}>Sign in with Google</button>
+      <p className="muted">By signing in you agree to the terms and privacy policy.</p>
+      <LegalLinks />
     </main>
   )
 }
@@ -133,6 +140,7 @@ function CreateHome({ onDone, notice }: { onDone: () => void; notice: string }) 
         <button className="btn" type="submit" disabled={busy}>Create home</button>
       </form>
       <button className="btn btn-quiet" onClick={() => void supabase.auth.signOut()}>Sign out</button>
+      <LegalLinks />
     </main>
   )
 }
@@ -173,6 +181,7 @@ function Signed({ email }: { email: string | undefined }) {
     <>
       <Nav page={route.page} home={home} operator={operator} />
       <main className="shell">{notice && <p className="note" role="status">{notice}</p>}<Page route={route} /></main>
+      <footer className="shell"><LegalLinks /></footer>
     </>
   )
 }
@@ -180,6 +189,9 @@ function Signed({ email }: { email: string | undefined }) {
 export function App() {
   useState(keepInvite)
   const session = useSession()
+  const route = useRoute()
+  if (route.page === 'terms') return <Terms />
+  if (route.page === 'privacy') return <Privacy />
   if (session === undefined) return null
   return session ? <Signed email={session.user.email} /> : <SignIn />
 }

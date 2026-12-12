@@ -43,6 +43,28 @@ describe('App auth gate', () => {
     render(<App />)
     expect(await screen.findByRole('button', { name: 'Sign in with Google' })).toBeTruthy()
     expect(screen.queryByLabelText('Password')).toBeNull()
+    expect(screen.getByRole('link', { name: 'Terms' }).getAttribute('href')).toBe('#/terms')
+    expect(screen.getByRole('link', { name: 'Privacy' }).getAttribute('href')).toBe('#/privacy')
+  })
+
+  it('shows the privacy and terms pages without signing in', async () => {
+    getSession.mockResolvedValue({ data: { session: null } })
+    location.hash = '#/privacy'
+    render(<App />)
+    expect(await screen.findByRole('heading', { level: 1, name: 'Privacy' })).toBeTruthy()
+    expect(screen.getByText(/kept for 90 days/)).toBeTruthy()
+    cleanup()
+    location.hash = '#/terms'
+    render(<App />)
+    expect(await screen.findByRole('heading', { level: 1, name: 'Terms of use' })).toBeTruthy()
+  })
+
+  it('shows the privacy page to a signed-in parent too', async () => {
+    signedIn()
+    fetchMyHome.mockResolvedValue({ id: 'h', name: 'Ann home', timezone: 'UTC', role: 'owner' })
+    location.hash = '#/privacy'
+    render(<App />)
+    expect(await screen.findByRole('heading', { level: 1, name: 'Privacy' })).toBeTruthy()
   })
 
   it('asks a parent with no home to create one', async () => {
