@@ -12,6 +12,24 @@ Windows PowerShell 5.1+, run from an elevated prompt.
 
 Releases: bump `version` and `date` in the repo-root `version.json` whenever the agent changes. The build stamps it into Core.dll (sent on every upload, shown in Diagnostics), and the website uses it to flag laptops that run an older service.
 
+To publish a release, commit the new `version.json`, then push a matching tag (`git tag v1.2.3 && git push origin v1.2.3`).
+GitHub Actions runs the client tests, builds `ChildMonitor.zip` with `package.sh`, attests it, and publishes a GitHub
+Release with the zip and its SHA-256. Download that zip and upload it on the dashboard's Download page.
+
+### Checking a download
+
+On the laptop, in PowerShell, compare the checksum with the one on the release page:
+
+```powershell
+(Get-FileHash .\ChildMonitor.zip -Algorithm SHA256).Hash
+```
+
+With the GitHub CLI you can also check that GitHub built it from this repository:
+
+```bash
+gh attestation verify ChildMonitor.zip --repo itaibech/childMonitor
+```
+
 Installed: `C:\Program Files\ChildMonitor` (`ChildMonitorService.exe`, `Helper.exe`),
 `C:\ProgramData\ChildMonitor\config.json` (SYSTEM + Administrators only), service `ChildMonitorSvc`, Chrome/Edge policies
 (including `AllowDeletingBrowserHistory=0`, which keeps the history the service reads), DNS `1.1.1.3`/`1.0.0.3`/`2606:4700:4700::1113`/`2606:4700:4700::1003` on up physical adapters,

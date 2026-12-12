@@ -1,0 +1,44 @@
+name: Release
+# Push a tag matching version.json (e.g. v1.2.0) to build ChildMonitor.zip on GitHub, attest it and publish a release.
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Tag must match version.json
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          want="v$(jq -r .version version.json)"
+          [ "$TAG" = "$want" ] || { echo "tag $TAG does not match version.json ($want)"; exit 1; }
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: 8.0.x
+      - run: dotnet test agent
+      - run: bash installer/package.sh
+      - name: Checksum
+        working-directory: installer/dist
+        run: sha256sum ChildMonitor.zip | tee ChildMonitor.zip.sha256
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: installer/dist/ChildMonitor.zip
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          sum=$(cut -d' ' -f1 installer/dist/ChildMonitor.zip.sha256)
+          printf 'Windows client %s.\n\nSHA-256 of ChildMonitor.zip:\n\n    %s\n\nCheck it before installing; see installer/README.md.\n' "$TAG" "$sum" > notes.md
+          gh release create "$TAG" installer/dist/ChildMonitor.zip installer/dist/ChildMonitor.zip.sha256 \
+            --repo "$GITHUB_REPOSITORY" --title "Child Monitor $TAG" --notes-file notes.md
