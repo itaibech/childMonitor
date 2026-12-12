@@ -208,6 +208,16 @@ public sealed class UploaderTests : IDisposable
     }
 
     [Fact]
+    public async Task Rate_limited_keeps_rows_and_stops()
+    {
+        var (up, q, h, _) = Make((_, _, _) => (HttpStatusCode.TooManyRequests, "{\"code\":\"PT429\",\"message\":\"rate limited\"}"));
+        Fill(q, 600);
+        Assert.Equal(0, await up.FlushAsync(CancellationToken.None));
+        Assert.Single(h.Calls);
+        Assert.Equal(600, q.Oldest(1000).Count);
+    }
+
+    [Fact]
     public async Task Network_error_keeps_rows_and_stops()
     {
         var (up, q, h, _) = Make((_, _, _) => throw new HttpRequestException("down"));
