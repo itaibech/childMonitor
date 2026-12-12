@@ -5,7 +5,7 @@ import type { DayData } from './data.ts'
 import { deviceStatus } from './health.ts'
 import type { DeviceStatus } from './health.ts'
 import type { Child, Device, DeviceEvent } from './types.ts'
-import { addDays, byHour, clip, dailyMs, dayRange, fmtDuration, fmtTime, fmtLongDay, lateMs, screenTimeMs, spanRange, todayHome, topBy, weekDates } from './usage.ts'
+import { addDays, byHour, clip, dailyMs, dayRange, fmtDuration, fmtTime, fmtLongDay, lateMs, screenTimeMs, siteOf, spanRange, todayHome, topBy, weekDates } from './usage.ts'
 import { Avatar, Columns, DayClock, HomeArt, Skeleton } from './art.tsx'
 
 interface HomeData {
@@ -99,7 +99,7 @@ function ChildCard({ child, data }: { child: Child; data: HomeData }) {
       <Trend apps={apps} color={color} />
       <div className="tops">
         <TopList title="Apps" items={topBy(clip(apps, range), (a) => a.process).slice(0, 3)} />
-        <TopList title="Sites" items={topBy(clip(web, range), (w) => w.domain).slice(0, 3)} />
+        <TopList title="Sites" items={topBy(clip(web, range), siteOf).slice(0, 3)} />
       </div>
       <a className="more" href={`#/child/${child.id}?view=week`}>See the week</a>
     </li>

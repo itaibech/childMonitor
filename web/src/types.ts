@@ -49,7 +49,7 @@ export interface WebSession {
   win_user: string
   browser: string
   url: string
-  domain: string
+  domain: string | null // null when the URL has no host (file://, about:blank)
   title: string
   started_at: string
   ended_at: string

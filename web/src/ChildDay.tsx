@@ -6,7 +6,7 @@ import { TodayLimits } from './Limits.tsx'
 import type { DayData } from './data.ts'
 import type { Child, DeviceEvent, TimeLimit } from './types.ts'
 import {
-  addDays, byCategory, byHour, clip, dailyMs, dayFacts, dayRange, fmtDuration, fmtTime, limitUsedMs, makeCategorizer, screenTimeMs, spanRange,
+  addDays, byCategory, byHour, clip, dailyMs, dayFacts, dayRange, fmtDuration, fmtTime, limitUsedMs, makeCategorizer, screenTimeMs, siteOf, spanRange,
   todayHome, topBy, UNCATEGORIZED, validDate, weekDates, WEB_UNKNOWN,
 } from './usage.ts'
 import type { Categorizer, Range } from './usage.ts'
@@ -75,7 +75,7 @@ function eventLabel(e: DeviceEvent): string {
 
 function timeline(day: DayData): Entry[] {
   const apps = day.apps.map((a): Entry => ({ at: a.started_at, kind: 'app', label: `${a.process} ${a.title}`, user: a.win_user, blocked: false }))
-  const sites = day.web.map((w): Entry => ({ at: w.started_at, kind: 'site', label: `${w.domain} ${w.title}`, user: w.win_user, blocked: false }))
+  const sites = day.web.map((w): Entry => ({ at: w.started_at, kind: 'site', label: `${siteOf(w)} ${w.title}`, user: w.win_user, blocked: false }))
   const events = day.events.filter((e) => e.kind !== 'heartbeat').map((e): Entry => ({ at: e.at, kind: 'event', label: eventLabel(e), user: e.win_user, blocked: e.kind === 'browser_blocked' || e.kind === 'limit_blocked' }))
   return [...apps, ...sites, ...events].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
 }
@@ -196,7 +196,7 @@ function DayBody({ data, date, limits }: { data: DayData; date: string; limits: 
         <Categories data={data} range={range} />
         <Totals title="Apps" kind="app" rows={topBy(clip(data.apps, range), (a) => a.process)} />
       </div>
-      <Totals title="Sites" kind="site" rows={topBy(clip(data.web, range), (w) => w.domain)} />
+      <Totals title="Sites" kind="site" rows={topBy(clip(data.web, range), siteOf)} />
       <Timeline entries={timeline(data)} />
     </>
   )
@@ -221,7 +221,7 @@ function WeekBody({ data, date }: { data: DayData; date: string }) {
         <Categories data={data} range={range} />
         <Totals title="Apps" kind="app" rows={topBy(clip(data.apps, range), (a) => a.process)} />
       </div>
-      <Totals title="Sites" kind="site" rows={topBy(clip(data.web, range), (w) => w.domain)} />
+      <Totals title="Sites" kind="site" rows={topBy(clip(data.web, range), siteOf)} />
     </>
   )
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { addDays, describeActivity, describeKind, allowedMinutes, byCategory, limitUsedMs, byHour, clip, dailyMs, dayFacts, dayRange, lateMs, makeCategorizer, screenTimeMs, toPattern, topBy, UNCATEGORIZED, WEB_UNKNOWN, weekDates } from './usage'
+import { addDays, describeActivity, describeKind, allowedMinutes, byCategory, limitUsedMs, byHour, clip, dailyMs, dayFacts, dayRange, lateMs, makeCategorizer, NO_SITE, screenTimeMs, siteOf, toPattern, topBy, UNCATEGORIZED, WEB_UNKNOWN, weekDates } from './usage'
 
 const MIN = 60_000
 const row = (s: string, e: string, process = 'a.exe') => ({ started_at: s, ended_at: e, process })
@@ -114,6 +114,15 @@ describe('week and insights', () => {
     ])
     expect(cat.site('music.youtube.com')).toBe('Music') // the most specific entry wins
     expect(cat.site('notyoutube.com')).toBe(UNCATEGORIZED)
+  })
+
+  it('byCategory counts a page with no domain (file://, about:blank) as page unknown', () => {
+    const cat = makeCategorizer([])
+    const range = dayRange('2026-11-18')
+    const web = [{ started_at: '2026-11-18T08:00:00Z', ended_at: '2026-11-18T08:10:00Z', domain: null }]
+    expect(byCategory([], web, range, cat)).toEqual([{ key: WEB_UNKNOWN, ms: 10 * MIN }])
+    expect(topBy(clip(web, range), siteOf)).toEqual([{ key: NO_SITE, ms: 10 * MIN }])
+    expect(cat.site(NO_SITE)).toBe(WEB_UNKNOWN)
   })
 })
 

@@ -187,10 +187,13 @@ export interface SiteCategory {
 
 export const UNCATEGORIZED = 'Uncategorized'
 export const WEB_UNKNOWN = 'Web (page unknown)'
+/** Shown for pages with no domain (file://, about:blank): their time counts as WEB_UNKNOWN. */
+export const NO_SITE = 'Files and blank pages'
+export const siteOf = (w: { domain: string | null }): string => w.domain ?? NO_SITE
 const BROWSERS = /^(chrome|msedge|firefox|brave|opera|iexplore)\.exe$/
 
 export interface Categorizer {
-  site: (domain: string) => string
+  site: (domain: string | null) => string
   app: (process: string) => string // '' for a browser: its time is split by the sites seen
 }
 
@@ -200,6 +203,7 @@ export function makeCategorizer(rows: SiteCategory[]): Categorizer {
   const apps = new Map(rows.filter((r) => r.kind === 'app').map((r) => [r.pattern, r.category]))
   return {
     site: (domain) => {
+      if (!domain || domain === NO_SITE) return WEB_UNKNOWN
       const d = domain.toLowerCase()
       return sites.find((r) => d === r.pattern || d.endsWith(`.${r.pattern}`))?.category ?? UNCATEGORIZED
     },
@@ -212,7 +216,7 @@ export function makeCategorizer(rows: SiteCategory[]): Categorizer {
 
 /** Time per category: browser time is split by the sites seen; browser time without a matched page is WEB_UNKNOWN. */
 export function byCategory(
-  apps: Array<Timed & { process: string }>, web: Array<Timed & { domain: string }>, range: Range, cat: Categorizer,
+  apps: Array<Timed & { process: string }>, web: Array<Timed & { domain: string | null }>, range: Range, cat: Categorizer,
 ): Array<{ key: string; ms: number }> {
   const totals = new Map<string, number>()
   const add = (c: string, ms: number) => totals.set(c, (totals.get(c) ?? 0) + ms)
