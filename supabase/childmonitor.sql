@@ -170,6 +170,9 @@ create table if not exists childmonitor.devices (
   last_seen_at timestamptz,
   agent_version text
 );
+-- Upload rate limit: calls in the current 10-minute window (only ingest touches these; parents can't).
+alter table childmonitor.devices add column if not exists ingest_window timestamptz;
+alter table childmonitor.devices add column if not exists ingest_calls int not null default 0;
 
 create table if not exists childmonitor.app_sessions (
   id uuid primary key,
@@ -313,11 +316,18 @@ end $$;
 
 create or replace function childmonitor.ingest(token text, batch jsonb)
 returns jsonb language plpgsql security definer set search_path = '' as $$
-declare dev uuid; n int; sids jsonb;
+declare dev uuid; n int; sids jsonb; calls int;
 begin
   select id into dev from childmonitor.devices
    where token_hash = encode(extensions.digest(convert_to(token, 'utf8'), 'sha256'), 'hex');
   if dev is null then raise exception 'invalid token'; end if;
+  -- At most 120 calls per laptop per 10 minutes (normal is ~14). Over it: HTTP 429, which clients treat as
+  -- "keep the rows and try later". The raise rolls the count back, so it stays at the cap until the window ends.
+  update childmonitor.devices
+     set ingest_calls = case when ingest_window > now() - interval '10 minutes' then ingest_calls + 1 else 1 end,
+         ingest_window = case when ingest_window > now() - interval '10 minutes' then ingest_window else now() end
+   where id = dev returning ingest_calls into calls;
+  if calls > 120 then raise sqlstate 'PT429' using message = 'rate limited'; end if;
   batch := coalesce(batch, '{}'::jsonb);
   if (select coalesce(sum(jsonb_array_length(batch->k)), 0) from unnest(array['app_sessions', 'web_sessions', 'events', 'users']) k
        where jsonb_typeof(batch->k) = 'array') > 500 then raise exception 'batch too large'; end if;
@@ -331,7 +341,7 @@ begin
   on conflict (device_id, sid) do update set win_user = excluded.win_user, is_admin = excluded.is_admin;
 
   update childmonitor.devices
-     set last_seen_at = now(), agent_version = coalesce(batch->>'agent_version', agent_version)
+     set last_seen_at = now(), agent_version = coalesce(left(batch->>'agent_version', 32), agent_version)
    where id = dev;
 
   perform childmonitor.apply_retention();

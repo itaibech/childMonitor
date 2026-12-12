@@ -1,5 +1,5 @@
 begin;
-select plan(145);
+select plan(149);
 
 -- Parents: A (home A), B (home B), C/D/E (invites). Act as one with: set local role authenticated + request.jwt.claims.
 \set UA '{"sub":"a0000000-0000-0000-0000-00000000000a","email":"a@x.test","app_metadata":{"provider":"google"}}'
@@ -390,6 +390,21 @@ update childmonitor.meta set value = now() - interval '2 hours' where key = 'ret
 select childmonitor.apply_retention();
 select is((select count(*)::int from childmonitor.activity where kind = 'ancient'), 0, 'entries older than 180 days are deleted');
 select is((select count(*)::int from childmonitor.activity where home_id = current_setting('t.ha')::uuid), 20000, 'a home keeps at most its newest 20000 entries');
+
+-- release security: laptop uploads are rate limited, version strings are cut
+update childmonitor.devices set ingest_calls = 120, ingest_window = now() - interval '9 minutes'
+ where token_hash = childmonitor.token_hash(current_setting('t.tok2'));
+set local role anon;
+select throws_ok(format('select childmonitor.ingest(%L, %L::jsonb)', current_setting('t.tok2'), '{}'),
+                 'PT429', 'rate limited', 'a laptop over 120 uploads in 10 minutes gets HTTP 429');
+reset role;
+update childmonitor.devices set ingest_window = now() - interval '11 minutes'
+ where token_hash = childmonitor.token_hash(current_setting('t.tok2'));
+set local role anon;
+select is((childmonitor.ingest(current_setting('t.tok2'), jsonb_build_object('agent_version', repeat('v', 100))))->>'ok', 'true', 'a new 10-minute window lets it upload again');
+reset role;
+select is((select ingest_calls from childmonitor.devices where token_hash = childmonitor.token_hash(current_setting('t.tok2'))), 1, 'the count starts over in the new window');
+select is((select length(agent_version) from childmonitor.devices where token_hash = childmonitor.token_hash(current_setting('t.tok2'))), 32, 'the client version is cut to 32 characters');
 
 select * from finish();
 rollback;
