@@ -298,3 +298,35 @@ Itai said "just dive in", so these are the builder's calls.
 - **Who sees it:** each home sees its own log on a new Activity page, newest first, grouped by day in the home's time zone, 50 at a time. Itai (super admin) sees a feed across homes on All homes with home, time, actor and what kind of change, but never the subject (child, laptop, app or site names) or details. The one exception is the name of a deleted home.
 - **Size:** kept 180 days, and at most 20000 entries per home, trimmed hourly with the other retention. One change to many sites or apps is a single entry. Setting up a new home's default categories is not logged.
 - **Non-goals:** sign-in history (Supabase Auth keeps that), failed laptop uploads (release-security project), alerts or email.
+
+## Change (Itai, 2026-12-12): release security
+
+Itai's constraints: keep costs at zero, with the strongest security that allows. Approved: build the client in
+GitHub Actions with a build attestation and a SHA-256, add an MIT license, and apply to SignPath Foundation for free
+code signing later. The rest are builder's calls.
+
+- **Laptop uploads are rate limited:** at most 120 `ingest` calls per laptop per 10 minutes (a normal laptop makes
+  about 14: one upload every 5 minutes, one settings check a minute). Over the limit the database answers HTTP 429
+  (`sqlstate PT429`). Every client since 1.0 treats 429 as "stop and keep the rows queued", so nothing is lost and no
+  client update is needed. The client's version string is cut to 32 characters.
+- **Bad tokens are not counted:** the token is 256 random bits and the lookup is one unique-index read, so guessing
+  is hopeless and cheap to refuse. Counting failures would need the refusal to not raise, which old clients rely on.
+- **Website:** a content security policy in the built page (not in dev): scripts and styles only from the site
+  itself, connections only to the site and Supabase, images also from Google profile photos and `data:`, no
+  frames, no plugins, forms only to the site. `referrer` is `strict-origin-when-cross-origin`. GitHub Pages can't
+  send headers, so `frame-ancestors` (clickjacking) is not covered; accepted, the app has no one-click actions that
+  matter to an attacker in a frame.
+- **Terms and privacy:** two plain-language pages (`#/terms`, `#/privacy`), readable signed out and linked from
+  the sign-in page and the page footer. They say what is collected, who sees it, how long it is kept, that the
+  parent must own or manage the laptop and tell the child, and how to delete everything. Not legal advice.
+- **Repo:** MIT license, SECURITY.md (report privately through GitHub), Dependabot for npm, NuGet and GitHub Actions,
+  CodeQL for TypeScript and C#, `npm audit` (high and above, production dependencies) in the deploy build, and
+  every GitHub Action pinned to a commit.
+- **Releases:** pushing a tag `v1.2.3` (matching `version.json`) builds the zip on GitHub with `package.sh`, attests
+  it (`actions/attest-build-provenance`), and publishes a GitHub Release with the zip and its SHA-256. Itai uploads
+  that zip on the Download page as before; the page links to the release so anyone can compare the checksum.
+- **Itai's checklist (security settings stay his):** GitHub secret scanning and push protection, private vulnerability
+  reporting, branch protection on `main` requiring the build; Supabase auth rate limits and redirect URL allowlist;
+  two-step sign-in on his Google, GitHub and Supabase accounts; apply to SignPath Foundation.
+- **Known risk, not solved:** Supabase's free plan has no restorable backups. A nightly dump to GitHub was rejected
+  because it would copy children's activity to a second place.
